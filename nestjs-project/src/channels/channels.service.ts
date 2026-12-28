@@ -7,9 +7,17 @@ const PG_UNIQUE_VIOLATION = '23505';
 const NICKNAME_COLUMN = 'nickname';
 const MAX_RETRIES = 5;
 
+// TypeORM's QueryFailedError exposes the driver error only through an `any`-typed
+// `driverError` field, so the PostgreSQL-specific code/detail pair is declared here
+// instead of being read off an `any` (which the type-aware lint rules reject).
+interface PgDriverError extends QueryFailedError {
+  code?: string;
+  detail?: string;
+}
+
 function isPgUniqueViolationOnColumn(err: unknown, column: string): boolean {
   if (!(err instanceof QueryFailedError)) return false;
-  const e = err as any;
+  const e = err as PgDriverError;
   return (
     e.code === PG_UNIQUE_VIOLATION &&
     typeof e.detail === 'string' &&

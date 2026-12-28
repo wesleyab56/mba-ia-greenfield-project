@@ -6,6 +6,8 @@ interface TestDataSourceOptions {
 }
 
 export function createTestDataSource(
+  // `Function` is TypeORM's own spelling for an entity class target
+  // (DataSourceOptions.entities); `no-unsafe-function-type` is relaxed for test helpers.
   entities: (Function | string | EntitySchema<any>)[],
   options: TestDataSourceOptions = {},
 ): DataSource {
@@ -16,7 +18,7 @@ export function createTestDataSource(
     port: Number(process.env.DB_PORT ?? 5432),
     username: process.env.DB_USERNAME ?? 'streamtube',
     password: process.env.DB_PASSWORD ?? 'streamtube',
-    database: process.env.DB_DATABASE ?? 'streamtube',
+    database: process.env.DB_NAME ?? 'streamtube',
     entities,
     synchronize,
     ...(migrations !== undefined && { migrations, migrationsRun: false }),

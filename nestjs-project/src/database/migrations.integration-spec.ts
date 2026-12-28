@@ -14,6 +14,12 @@ const MANAGED_TABLES = [
   'verification_tokens',
 ];
 
+// PostgreSQL enum types outlive `DROP TABLE ... CASCADE`, so re-applying the
+// CreateAuthTokens migration against a database that was already migrated fails
+// with `type "verification_tokens_type_enum" already exists`. Dropping them
+// here makes this suite independent of the order the other suites run in.
+const MANAGED_TYPES = ['verification_tokens_type_enum'];
+
 describe('Database migrations (integration)', () => {
   let dataSource: DataSource;
 
@@ -34,6 +40,9 @@ describe('Database migrations (integration)', () => {
     await Promise.all([
       ...MANAGED_TABLES.map((table) =>
         dataSource.query(`DROP TABLE IF EXISTS "${table}" CASCADE`),
+      ),
+      ...MANAGED_TYPES.map((type) =>
+        dataSource.query(`DROP TYPE IF EXISTS "${type}" CASCADE`),
       ),
       dataSource.query(`DROP TABLE IF EXISTS "migrations" CASCADE`),
     ]);

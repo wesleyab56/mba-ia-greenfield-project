@@ -121,6 +121,7 @@ These settings are required in `package.json` (jest config) and `test/jest-e2e.j
 
 - `setupFiles: ["dotenv/config"]` — without this, `.env` is not loaded inside the Jest process. `DB_HOST`, `JWT_SECRET`, etc. fall back to undefined or to the host's `localhost`, breaking container-to-container DNS.
 - `testRegex: '.*\\.(spec|integration-spec)\\.ts$'` — covers both unit (`*.spec.ts`) and integration (`*.integration-spec.ts`) suffixes.
+- `--forceExit` on the `test` and `test:e2e` scripts — Jest finishes the run but cannot exit on its own because a native dependency (`@css-inline/css-inline`, reached through `@nestjs-modules/mailer`'s Handlebars adapter) registers a `CustomGC` handle that is never released. The handle is third-party native code, not project code, so forcing exit is what makes the documented Definition of Done commands terminate. Before adding it, this was verified with `--detectOpenHandles`: exactly one open handle, from that module. Do not read `--forceExit` as permission to ignore a *new* leak — if you add a DataSource, BullMQ worker or S3 client, close or destroy it in `afterAll`.
 
 Do not add new test-file suffixes; if a new test type is needed, update the regex deliberately.
 
