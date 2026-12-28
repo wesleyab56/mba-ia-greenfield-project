@@ -3,11 +3,14 @@ import {
   Controller,
   Delete,
   Get,
+  Headers,
   HttpCode,
   HttpStatus,
   Param,
   ParseUUIDPipe,
   Post,
+  Res,
+  StreamableFile,
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
@@ -16,7 +19,9 @@ import {
   ApiTags,
   getSchemaPath,
 } from '@nestjs/swagger';
+import type { Response } from 'express';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
+import { OptionalAuth } from '../auth/decorators/optional-auth.decorator';
 import type { JwtPayload } from '../auth/auth.types';
 import { ChannelsService } from '../channels/channels.service';
 import { ApiErrorEnvelope } from '../common/openapi/api-error-envelope.dto';
@@ -293,5 +298,146 @@ export class VideosController {
   ): Promise<VideoView> {
     const channel = await this.channelsService.findByUserId(user.sub);
     return this.videosService.getVideoView(id, channel.id);
+  }
+
+  // Anonymous playback of a `ready` video is deliberate (Fase 05's viewer links
+  // straight to it), so the route is optional-auth rather than protected: a token is
+  // accepted and identifies the caller, but is not required.
+  @Get(':id/stream')
+  @OptionalAuth()
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Stream a video',
+    description:
+      'Proxies the stored object honouring the client `Range` header: a ranged ' +
+      'request answers 206 with the requested window, a request without a range ' +
+      'answers 200 with the full object. A `ready` video is readable anonymously; ' +
+      'any other status requires ownership.',
+  })
+  @ApiResponse({
+    status: 200,
+    description: 'The full object, with `Accept-Ranges: bytes`',
+  })
+  @ApiResponse({
+    status: 206,
+    description:
+      'The requested byte window, with `Content-Range: bytes <start>-<end>/<total>`',
+  })
+  @ApiResponse({
+    status: 404,
+    description:
+      'Video not found, owned by another channel, or not `ready` for an anonymous caller',
+    schema: { $ref: getSchemaPath(ApiErrorEnvelope) },
+  })
+  async stream(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: JwtPayload | undefined,
+    @Headers('range') range: string | undefined,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<StreamableFile> {
+    const channelId = user
+      ? (await this.channelsService.findByUserId(user.sub)).id
+      : null;
+    const stream = await this.videosService.openStream(id, channelId, range);
+
+    // Every header is set before the body starts: a failure after the first byte
+    // cannot be turned into an error response, because the exception filters run
+    // outside a response whose headers are already sent.
+    response.status(
+      stream.contentRange !== undefined
+        ? HttpStatus.PARTIAL_CONTENT
+        : HttpStatus.OK,
+    );
+    if (stream.contentRange !== undefined) {
+      response.setHeader('Content-Range', stream.contentRange);
+    }
+    response.setHeader('Accept-Ranges', stream.acceptRanges ?? 'bytes');
+    if (stream.contentType !== undefined) {
+      response.setHeader('Content-Type', stream.contentType);
+    }
+    if (stream.contentLength !== undefined) {
+      response.setHeader('Content-Length', String(stream.contentLength));
+    }
+
+    // A client that disconnects mid-stream would otherwise leave the storage socket
+    // open: destroy the source stream when the response closes before it finished.
+    response.on('close', () => {
+      if (!response.writableEnded) {
+        stream.body.destroy();
+      }
+    });
+
+    return new StreamableFile(stream.body, {
+      type: stream.contentType,
+      length: stream.contentLength,
+    });
+  }
+
+  @Get(':id/download')
+  @ApiBearerAuth('access-token')
+  @ApiOperation({
+    summary: 'Download a video',
+    description:
+      'Authorizes the caller and redirects to a short-lived presigned URL carrying an ' +
+      'attachment disposition with the video title. Only the owner of a `ready` video ' +
+      'may download it.',
+  })
+  @ApiResponse({
+    status: 302,
+    description: 'Redirect to a presigned URL with the attachment disposition',
+  })
+  @ApiResponse({
+    status: 401,
+    description: 'Missing or invalid access token',
+    schema: { $ref: getSchemaPath(ApiErrorEnvelope) },
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'Video not found, owned by another channel, or not `ready`',
+    schema: { $ref: getSchemaPath(ApiErrorEnvelope) },
+  })
+  async download(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: JwtPayload,
+    @Res() response: Response,
+  ): Promise<void> {
+    const channel = await this.channelsService.findByUserId(user.sub);
+    const url = await this.videosService.presignDownload(id, channel.id);
+
+    // A redirect the caller cannot be told apart from a JSON error, so `@Res()` is
+    // taken without passthrough: Nest must not try to send a second body afterwards.
+    response.redirect(HttpStatus.FOUND, url);
+  }
+
+  @Get(':id/thumbnail')
+  @OptionalAuth()
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Get a video thumbnail',
+    description:
+      'Redirects to a short-lived presigned URL for the thumbnail object. A `ready` ' +
+      'video is readable anonymously; any other status requires ownership.',
+  })
+  @ApiResponse({
+    status: 302,
+    description: 'Redirect to a presigned URL for the thumbnail object',
+  })
+  @ApiResponse({
+    status: 404,
+    description:
+      'Video not found, thumbnail not generated yet, or not `ready` for an anonymous caller',
+    schema: { $ref: getSchemaPath(ApiErrorEnvelope) },
+  })
+  async thumbnail(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: JwtPayload | undefined,
+    @Res() response: Response,
+  ): Promise<void> {
+    const channelId = user
+      ? (await this.channelsService.findByUserId(user.sub)).id
+      : null;
+    const url = await this.videosService.presignThumbnail(id, channelId);
+
+    response.redirect(HttpStatus.FOUND, url);
   }
 }

@@ -61,7 +61,18 @@ Do **not** widen the config field type to `string` — keep the cast localized t
 
 ## Global JWT Guard Registration
 
-This module is responsible for registering `JwtAuthGuard` as `APP_GUARD`. The decision that *every* endpoint is protected by default — and the `@Public()` opt-out convention used by all other controllers — is documented in `nestjs-controllers.md`. Keep the registration here in sync: if the global guard is ever removed or replaced, update `nestjs-controllers.md` accordingly.
+This module is responsible for registering `JwtAuthGuard` as `APP_GUARD`. The guard has **three** states, resolved per handler (and class) through the `Reflector`, in this precedence:
+
+1. `@Public()` (`IS_PUBLIC_KEY`) — returns `true` immediately; the token is never inspected, so an anonymous request is served and a caller is **not** identifiable.
+2. `@OptionalAuth()` (`IS_OPTIONAL_AUTH_KEY`) — with no `Authorization: Bearer` header the request continues as anonymous (`request.user` stays unset); with a header the token is verified and `request.user` set, exactly as in the protected state.
+3. Default (protected) — a missing or malformed header throws `UnauthorizedException` (401).
+
+Two invariants hold in every state:
+
+- A token that is **present but fails verification** throws `UnauthorizedException` in both the protected and the optional state. "Optional" means the token may be *absent*, never that an invalid token is accepted.
+- Only the protected state rejects an anonymous request; `@Public()` and `@OptionalAuth()` differ solely in whether a presented token is verified (and therefore whether the caller is identifiable) — which is what lets `@OptionalAuth()` enforce an owner-only rule for non-public data while still serving public data to anyone.
+
+The `@Public()` and `@OptionalAuth()` opt-out conventions used by other controllers are documented in `nestjs-controllers.md`. Keep the registration here in sync: if the global guard is ever removed or replaced, update `nestjs-controllers.md` accordingly.
 
 ## Rate Limiting
 

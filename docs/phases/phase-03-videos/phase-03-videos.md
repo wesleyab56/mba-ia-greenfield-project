@@ -582,7 +582,7 @@ The configured allowlist ships as the common video container types (`video/mp4`,
 | DELETE /videos/:id/upload | ✗ | ✗ | ✓ |
 | GET /videos/:id | ✗ | ✗ | ✓ |
 | GET /videos/:id/stream | ✓ (status = `ready`) | ✓ (status = `ready`) | ✓ |
-| GET /videos/:id/download | ✗ | ✗ | ✓ |
+| GET /videos/:id/download | ✗ | ✗ | ✓ (status = `ready`) |
 | GET /videos/:id/thumbnail | ✓ (status = `ready`) | ✓ (status = `ready`) | ✓ |
 
 Notes:

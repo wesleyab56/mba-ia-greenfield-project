@@ -2,6 +2,7 @@ import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import type { ConfigType } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { createId } from '@paralleldrive/cuid2';
+import type { Readable } from 'node:stream';
 import { QueryFailedError, Repository } from 'typeorm';
 import {
   StorageObjectNotFoundException,
@@ -21,6 +22,7 @@ import type { CreateVideoDto } from './dto/create-video.dto';
 import { Video, VideoStatus } from './entities/video.entity';
 import { originalStorageKey } from './storage/storage.keys';
 import { StorageService, type StoredPart } from './storage/storage.service';
+import { MEDIA_PRESIGN_EXPIRATION_SECONDS } from './videos.constants';
 import { VideosQueueService } from './videos-queue.service';
 
 const PG_UNIQUE_VIOLATION = '23505';
@@ -57,6 +59,20 @@ export interface VideoCompletion {
   id: string;
   public_id: string;
   status: VideoStatus;
+}
+
+/**
+ * A stored object streamed back to a client, plus the range headers the delivery
+ * route copies onto the response. `contentRange` is present only for a ranged read
+ * (the store returns it on a `206`), which is how the route tells a partial response
+ * from a full one.
+ */
+export interface VideoStream {
+  body: Readable;
+  contentRange?: string;
+  contentLength?: number;
+  contentType?: string;
+  acceptRanges?: string;
 }
 
 /** The owner-facing view of a video, used as the processing polling surface. */
@@ -311,6 +327,93 @@ export class VideosService {
     };
   }
 
+  /**
+   * Open a byte-range read of a video's original object for the delivery route
+   * (TD-07). The caller's `Range` header is forwarded to the store, which answers a
+   * partial read with `206` semantics; the store's range headers travel back to the
+   * route so it can copy them onto the response.
+   */
+  async openStream(
+    id: string,
+    channelId: string | null,
+    range?: string,
+  ): Promise<VideoStream> {
+    const video = await this.requireDeliverable(id, channelId);
+    const key = video.storage_key;
+
+    // The original key is written at draft creation and never cleared, so a
+    // deliverable video always has it; a null here would be a data-integrity fault,
+    // answered as not found rather than streamed from the wrong place.
+    if (key === null) {
+      throw new VideoNotFoundException();
+    }
+
+    return this.storage.getObjectRange(key, range);
+  }
+
+  /**
+   * Resolve a short-lived presigned URL for a download (TD-08): the API authorizes
+   * the request, then delegates the bytes to the store. The URL carries an attachment
+   * disposition with the video's title, so the browser saves a named file. Download is
+   * a user-facing action on a finished video, so an unknown, non-owned or not-yet-`ready`
+   * video is answered as not found.
+   */
+  async presignDownload(id: string, channelId: string): Promise<string> {
+    const video = await this.getForChannel(id, channelId);
+
+    if (video.status !== VideoStatus.Ready || video.storage_key === null) {
+      throw new VideoNotFoundException();
+    }
+
+    return this.storage.presignGetObject(video.storage_key, {
+      expiresIn: MEDIA_PRESIGN_EXPIRATION_SECONDS,
+      responseContentDisposition: attachmentDisposition(video.title),
+    });
+  }
+
+  /**
+   * Resolve a short-lived presigned URL for a video's thumbnail (TD-11: the thumbnail
+   * is an object in the same private bucket, so it is reached through a signed URL the
+   * same way the download is). The thumbnail is produced by the worker, so it may be
+   * absent even for an otherwise deliverable video — a missing thumbnail is not found.
+   */
+  async presignThumbnail(
+    id: string,
+    channelId: string | null,
+  ): Promise<string> {
+    const video = await this.requireDeliverable(id, channelId);
+    const key = video.thumbnail_key;
+
+    if (key === null) {
+      throw new VideoNotFoundException();
+    }
+
+    return this.storage.presignGetObject(key, {
+      expiresIn: MEDIA_PRESIGN_EXPIRATION_SECONDS,
+    });
+  }
+
+  // The Authorization Matrix for the delivery routes: a `ready` video is readable by
+  // anyone (Fase 05's viewer links straight to it), and every other status only by its
+  // owner — which is what lets an owner preview a draft or a processing video. A video
+  // that is absent, owned by another channel, or not `ready` for an anonymous caller is
+  // reported as not found rather than forbidden, so the route never confirms the
+  // existence of another channel's video. `channelId` is null for an anonymous caller.
+  private async requireDeliverable(
+    id: string,
+    channelId: string | null,
+  ): Promise<Video> {
+    const video = await this.videoRepository.findOne({ where: { id } });
+
+    const isOwner = channelId !== null && video?.channel_id === channelId;
+
+    if (!video || (video.status !== VideoStatus.Ready && !isOwner)) {
+      throw new VideoNotFoundException();
+    }
+
+    return video;
+  }
+
   // Load the caller's video and require an in-flight draft upload. Any step called
   // outside that condition — a completed, aborted or already-processing video, or a
   // cleared upload id — is a state conflict so no step is repeated or reordered.
@@ -410,4 +513,21 @@ export class VideosService {
 // without. Stripping the quotes makes the comparison independent of that formatting.
 function normalizeEtag(etag: string): string {
   return etag.replace(/"/g, '');
+}
+
+// The `response-content-disposition` a download redirect carries: an ASCII fallback
+// plus the RFC 6266 UTF-8 form, so a title with accents (or quotes) still yields a
+// usable filename and never breaks the header value or the presigned URL.
+function attachmentDisposition(title: string): string {
+  return `attachment; filename="${toAsciiFallback(title)}"; filename*=UTF-8''${encodeURIComponent(title)}`;
+}
+
+function toAsciiFallback(value: string): string {
+  return Array.from(value)
+    .map((char) => {
+      const code = char.codePointAt(0) ?? 0;
+      const printable = code >= 0x20 && code <= 0x7e;
+      return printable && char !== '"' && char !== '\\' ? char : '_';
+    })
+    .join('');
 }

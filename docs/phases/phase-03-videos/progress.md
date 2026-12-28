@@ -1,7 +1,7 @@
 # phase-03-videos — Progress
 
 **Status:** in_progress
-**SIs:** 8/12 completed
+**SIs:** 9/12 completed
 
 ### SI-03.1 — Test-Harness Corrections for the Definition of Done
 - **Status:** completed
@@ -280,9 +280,45 @@
     observar. Fica registrado como não verificado, não como entregue.
 
 ### SI-03.9 — Streaming, Download and Thumbnail Delivery
-- **Status:** pending
-- **Tests:** —
-- **Observations:** —
+- **Status:** completed
+- **Tests:** 15 testes em `test/video-streaming.e2e-spec.ts`. e2e: 5 suítes, 81 testes.
+  `npx tsc --noEmit` exit 0. `npm run lint` exit 0 (0 erros; 40 warnings pré-existentes).
+  Suíte completa: 37 suítes, 218 testes — **com o worker parado**, ver a observação crítica.
+- **Observations:**
+  - **ACHADO CRÍTICO para a DoD:** com o container `video-worker` no ar, a suíte de integração
+    do SI-03.7 **falha** (2 testes: `expect(getJobs(['waiting'])).toHaveLength(1)` recebe `[]`),
+    porque o worker vivo consome o job antes da asserção. O agente contornou parando o worker
+    para rodar a suíte, mas isso **não** é aceitável como estado final: o fluxo natural do
+    avaliador é `docker compose up -d` (que sobe o worker) e depois `npm test`, e a Definition of
+    Done tem de valer com a stack inteira de pé. É exatamente o gap DG-3, e o SI-03.10 passa a
+    ter de fechá-lo de forma **determinística**, não por ordem de descoberta das suítes.
+  - Autenticação **opcional** implementada como terceiro estado do guard, com invariantes
+    documentados nas rules: `@Public()` não inspeciona token; `@OptionalAuth()` verifica o token
+    quando ele vem e segue anônimo quando não vem; protegido continua rejeitando. Token presente
+    e **inválido** continua dando 401 nos dois estados — "opcional" significa ausente, nunca
+    inválido aceito. Há teste e2e para isso, justamente para que a distinção não seja
+    reinterpretada depois.
+  - Comportamento por rota, conferido contra a matriz: `stream` 200/206 para qualquer um quando
+    `ready` e 200/206 só para o dono nos demais status; `thumbnail` 302 quando `ready` e 404 se
+    ainda não foi gerada; `download` 302 só para o dono **e** `ready`, 401 anônimo, 404 para
+    não-dono. Em nenhum caminho há 403 — não-dono e id inexistente são indistinguíveis.
+  - O stream monta **todos** os headers antes do corpo começar e destrói o stream de origem no
+    `close` da resposta quando ela não terminou, para não vazar socket do storage. O 206 dinâmico
+    sobrevive ao `@Res({ passthrough: true })` — conferido no e2e, que assere
+    `Content-Range: bytes 0-99/1024`, `Content-Length: 100`, `Accept-Ranges: bytes` e igualdade
+    byte a byte com o prefixo da fixture.
+  - O download exige `ready`: a matriz não qualificava a linha, mas o contrato lista "o vídeo não
+    está pronto" entre os gatilhos de 404. O contrato prevaleceu e a **matriz foi qualificada**
+    para não ficar discordando do contrato.
+  - **Não verificado:** o `destroy()` no disconnect real do cliente — o e2e cobre a conclusão
+    normal e o encerramento limpo, mas não aborta um stream no meio, então esse ramo é verificado
+    por código, não por teste.
+  - **Ponto levantado e não resolvido aqui (vai para o SI-03.12):** o `ThrottlerGuard` global
+    limita 10 requisições por minuto por IP, e um player de vídeo faz **muitas** requisições com
+    `Range`. Se a política global alcança as rotas de mídia, isso estrangula a reprodução em
+    produção. O agente não mexeu (não era ação do SI) e as suítes e2e passam porque limpam o
+    storage do throttler entre testes — ou seja, o e2e verde **não** prova que a política está
+    certa. Precisa ser decidido com evidência.
 
 ### SI-03.10 — Suite Isolation for the Shared Queue and Storage State
 - **Status:** pending

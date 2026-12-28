@@ -28,3 +28,12 @@ export const PROCESSING_JOBS_KEPT_ON_COMPLETE = 100;
 
 /** Failed jobs kept for inspection; older ones are auto-removed. */
 export const PROCESSING_JOBS_KEPT_ON_FAIL = 100;
+
+/**
+ * Expiry of the delivery presigned URLs — the download and thumbnail redirects
+ * (TD-08). Deliberately short: the URL is handed to the client to complete a single
+ * transfer, unlike the upload-part URLs whose longer configured expiry has to cover a
+ * large multi-part upload. A client that starts a transfer too late simply re-requests
+ * the endpoint for a fresh URL.
+ */
+export const MEDIA_PRESIGN_EXPIRATION_SECONDS = 300;
