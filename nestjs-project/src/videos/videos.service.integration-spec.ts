@@ -2,6 +2,7 @@ import { ConfigModule } from '@nestjs/config';
 import type { ConfigType } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import type { TestingModule } from '@nestjs/testing';
+import { BullModule } from '@nestjs/bullmq';
 import { DeleteObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
@@ -69,6 +70,14 @@ describe('VideosService (integration)', () => {
           load: [storageConfig, videosConfig],
         }),
         TypeOrmModule.forRoot(createTestDataSource(ALL_ENTITIES).options),
+        // VideosModule registers the processing queue (SI-03.7) and the completion path
+        // now enqueues a real job, so the suite needs the Bull root AppModule provides.
+        BullModule.forRoot({
+          connection: {
+            host: process.env.REDIS_HOST ?? 'redis',
+            port: Number(process.env.REDIS_PORT ?? 6379),
+          },
+        }),
         VideosModule,
       ],
     }).compile();

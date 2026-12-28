@@ -114,6 +114,24 @@ The project runs `@nestjs/common@^11.0.1`, so `^11.0.0` covers it, and `bullmq@^
 
 ---
 
+**Verified during implementation (SI-03.7) — the package is ESM-only.** `12.1.0` declares
+`"type": "module"`, and its `require` export condition also resolves to the ESM `dist/index.js`. Jest's
+runtime cannot `require()` an ESM module, so every suite that loads `@nestjs/bullmq` — directly, or
+indirectly through `AppModule`, which registers the Bull root — failed to resolve it. The fix is to let
+`ts-jest` transpile the package rather than ignore it, in **both** Jest configs:
+
+```json
+"transformIgnorePatterns": ["node_modules/(?!(?:@nestjs/bullmq|@nestjs/bull-shared)/)"]
+```
+
+(added to the `jest` block in `package.json` and to `test/jest-e2e.json`). Also verified here:
+`registerQueue`, `registerQueueAsync` and `@InjectQueue` all take the queue name as a plain `string`
+evaluated at class-definition time, so the name **cannot** be injected from `ConfigService` — the
+project therefore resolves `VIDEO_QUEUE_NAME` once through the config factory (`queueConfig().queueName`)
+in `src/videos/videos.constants.ts`, keeping the literal's single home in `queue.config.ts`.
+
+---
+
 ## `bullmq` (^6.9.3) and `ioredis` (^6.2.0)
 
 **Source:** npm registry, published 2026-12-26 and 2026-12-14 respectively; `docs.bullmq.io`; bullmq

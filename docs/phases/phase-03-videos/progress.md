@@ -1,7 +1,7 @@
 # phase-03-videos — Progress
 
 **Status:** in_progress
-**SIs:** 6/12 completed
+**SIs:** 7/12 completed
 
 ### SI-03.1 — Test-Harness Corrections for the Definition of Done
 - **Status:** completed
@@ -200,9 +200,41 @@
     uploads nunca concluídos continua registrada como follow-up de produção, não como entregue.
 
 ### SI-03.7 — Queue Producer: The Processing Job
-- **Status:** pending
-- **Tests:** —
-- **Observations:** —
+- **Status:** completed
+- **Tests:** 5/5 nos dois specs do SI (`videos-queue.service.spec.ts` unit e
+  `videos-queue.integration-spec.ts` contra o Redis real do Compose), passando em duas
+  execuções seguidas. Suíte completa: 33 suítes, 203 testes. e2e: 4 suítes, 66 testes.
+  `npx tsc --noEmit` exit 0. `npm run lint` exit 0 (0 erros; 40 warnings pré-existentes).
+  Fila conferida vazia após a execução (`LLEN bull:video-processing:wait` = 0).
+- **Observations:**
+  - **Achado que a pesquisa não tinha pego:** `@nestjs/bullmq@12.1.0` é **ESM-only** (declara
+    `"type": "module"` e a condição `require` também aponta para o `dist/index.js` ESM). O
+    runtime do Jest não faz `require()` de ESM, então **toda** suíte que carrega o pacote —
+    direto ou por tabela através do `AppModule`, que registra a raiz do Bull — falhava ao
+    carregar. A correção foi deixar o `ts-jest` transpilar o pacote em vez de ignorá-lo
+    (`transformIgnorePatterns`), nos **dois** configs de Jest (`package.json` e
+    `test/jest-e2e.json`). O fato e o ajuste foram registrados no `library-refs.md`, que é onde
+    fatos verificados de biblioteca vivem.
+  - O nome da fila **não** pode ser injetado pela config: `registerQueue`, `registerQueueAsync`
+    e `@InjectQueue` recebem o nome como `string` avaliada na definição da classe. O projeto
+    resolve `VIDEO_QUEUE_NAME` uma única vez via a factory da config
+    (`src/videos/videos.constants.ts`), mantendo o literal num lugar só, no `queue.config.ts`.
+  - O `attempts` fica no job e não no `defaultJobOptions` do `forRoot`: o `forRootAsync` injeta
+    só o `queueConfig`, e a contagem de tentativas mora no `videosConfig`
+    (`VIDEO_PROCESSING_MAX_ATTEMPTS`). O backoff e as retenções ficam em constantes exportadas,
+    para não duplicar valor.
+  - A ordem que o TD-01 exige está provada por teste: o enqueue acontece **depois** do `save`
+    que limpa o upload id, e o spec assere a ordem de invocação
+    (`save.invocationCallOrder[0] < enqueueProcessing.invocationCallOrder[0]`). Um commit que
+    falha deixa a fila vazia, como o critério pede.
+  - `app.enableShutdownHooks()` foi para o `main.ts`. O comportamento de drenar job em
+    andamento num SIGTERM **não** é provado aqui — quem prova é o caminho do worker (SI-03.8).
+  - Edições colaterais obrigatórias para manter a suíte verde: `VideosModule` agora registra a
+    fila e `VideosService` injeta o produtor, então os specs que importam o módulo/serviço
+    precisaram de raiz do Bull e de um mock do produtor. O spec de integração do serviço passou a
+    enfileirar job de verdade e ainda **não** limpa — isso é exatamente o gap DG-3, e é o que o
+    SI-03.10 passa a resolver de forma explícita (hoje o verde depende da ordem de descoberta das
+    suítes).
 
 ### SI-03.8 — Video Worker Runtime and Processing Pipeline
 - **Status:** pending

@@ -15,6 +15,7 @@ import videosConfig from '../config/videos.config';
 import type { CreateVideoDto } from './dto/create-video.dto';
 import { Video, VideoStatus } from './entities/video.entity';
 import { StorageService } from './storage/storage.service';
+import { VideosQueueService } from './videos-queue.service';
 import { VideosService } from './videos.service';
 
 const VIDEO_CONFIG = {
@@ -79,6 +80,7 @@ describe('VideosService', () => {
     completeMultipartUpload: jest.Mock;
     abortMultipartUpload: jest.Mock;
   };
+  let queue: { enqueueProcessing: jest.Mock };
 
   beforeEach(async () => {
     repository = {
@@ -93,12 +95,14 @@ describe('VideosService', () => {
       completeMultipartUpload: jest.fn().mockResolvedValue(undefined),
       abortMultipartUpload: jest.fn().mockResolvedValue(undefined),
     };
+    queue = { enqueueProcessing: jest.fn().mockResolvedValue(undefined) };
 
     module = await Test.createTestingModule({
       providers: [
         VideosService,
         { provide: getRepositoryToken(Video), useValue: repository },
         { provide: StorageService, useValue: storage },
+        { provide: VideosQueueService, useValue: queue },
         { provide: videosConfig.KEY, useValue: VIDEO_CONFIG },
         { provide: storageConfig.KEY, useValue: STORAGE_CONFIG },
       ],
@@ -257,6 +261,13 @@ describe('VideosService', () => {
 
       const saved = repository.save.mock.calls[0][0];
       expect(saved.multipart_upload_id).toBeNull();
+
+      // The processing job is published only after the row is committed (TD-01).
+      expect(queue.enqueueProcessing).toHaveBeenCalledTimes(1);
+      expect(queue.enqueueProcessing.mock.calls[0][0].id).toBe(result.id);
+      expect(repository.save.mock.invocationCallOrder[0]).toBeLessThan(
+        queue.enqueueProcessing.mock.invocationCallOrder[0],
+      );
     });
 
     it('rejects a tampered ETag without calling completeMultipartUpload', async () => {

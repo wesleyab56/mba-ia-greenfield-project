@@ -12,6 +12,9 @@ import swaggerMetadata from './metadata.js';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
+  // Lets SIGTERM drain an in-flight BullMQ job before the process exits — a verified
+  // BullMQ requirement; without it the shutdown hooks are never installed.
+  app.enableShutdownHooks();
   const configService = app.get(ConfigService);
   const port = configService.get<number>('app.port') ?? 3000;
 

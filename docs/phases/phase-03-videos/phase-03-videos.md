@@ -242,7 +242,8 @@ _(empty — infrastructure only; exercised for real by the storage and queue int
 - Create `src/videos/processing/metadata-extractor.ts` (`spawn('ffprobe', ['-v','quiet','-print_format','json','-show_format','-show_streams', file])`) parsing the string-typed JSON with `format.duration` as the authoritative duration and `streams[].width/height/codec_name` for the video stream, tolerating `N/A` and the `0/0` frame-rate rational
 - Create `src/videos/processing/thumbnail-generator.ts` — `spawn('ffmpeg', ['-y','-ss', t, '-i', file, '-frames:v','1','-vf','scale=1280:-2','-q:v', q, '-update','1', out])` with the TD-05 target (`clamp(duration * 0.1, 1s, 10s)` then clamped to `duration - 0.1`), a `-ss 0` retry, and a zero-byte check — seeking past the end otherwise yields an empty file that ffmpeg still reports as success
 - Create `src/videos/processing/video-processing.processor.ts` — `@Processor(<VIDEO_QUEUE_NAME>)` extending `WorkerHost`, dispatching on `job.name`: verify the row is still `draft`, flip to `processing`, download the original to a temporary file, extract metadata, generate and upload the thumbnail, then flip to `ready` with `processed_at`; on a thrown error let BullMQ retry, and when the attempt budget is exhausted set `error` with a redacted failure reason
-- Add `nestjs-project/Dockerfile.worker` (the same `node:25.6.0-slim` base plus `apt-get install --no-install-recommends ffmpeg`, measured at +603MB), a `start:worker` npm script, and the `video-worker` service in `compose.yaml` depending on `db`, `redis` and `storage` with a restart policy
+- Add `nestjs-project/Dockerfile.worker` (the same `node:25.6.0-slim` base plus `apt-get install --no-install-recommends ffmpeg`, measured at +603MB), a `start:worker` npm script, and the `video-worker` service in `compose.yaml` — a real long-running consumer (`command: npm run start:worker`, the repo bind-mounted, depending on `db`, `redis` and `storage` being healthy, with a restart policy), not a `tail -f` placeholder
+- Add the same `ffmpeg` install to `nestjs-project/Dockerfile.dev`. Reason: the phase's integration tests exercise the **real** ffmpeg path (probing a real fixture and extracting a real thumbnail), and the project's documented test command runs every suite in the `nestjs-api` container — which today ships without ffmpeg. Without it, the only ways to test the pipeline would be mocking the binaries (forbidden by the testing guide) or running the tests in a container the Definition of Done command does not cover. The cost is a heavier dev image; the gain is that `npm test` exercises the same code path the worker runs in production
 
 **Tests:**
 
@@ -623,8 +624,7 @@ The `error` field carries the domain error code. For validation errors, `error` 
   "channelId": "uuid",
   "storageKey": "videos/{publicId}/original",
   "contentType": "video/mp4",
-  "sizeBytes": 1073741824,
-  "attempt": 1
+  "sizeBytes": 1073741824
 }
 ```
 
@@ -632,6 +632,8 @@ The `error` field carries the domain error code. For validation errors, `error` 
 **Consumer:** `VideoProcessingProcessor` — `@Processor('video-processing')` extending `WorkerHost` (per `phase-03-videos/TD-03`, SI-03.8)
 **Trigger:** the upload completion succeeds and the draft row is committed; no job is published if the database write fails
 **Delivery semantics:** at-least-once, with the configured attempt count and exponential backoff; a job that exhausts its attempts drives the row to `error` (per `phase-03-videos/TD-09`)
+
+The attempt count is deliberately **not** in the payload: BullMQ tracks it on the job itself (`attemptsMade`), and copying it into the message would create a second, drifting source of the same fact.
 
 **Queue name:** `video-processing` (configured through `VIDEO_QUEUE_NAME`). **Job name:** `process-video`. The payload carries only identifiers and the storage key — the worker reads the row for everything else, so the message never becomes a second, drifting copy of the data model.
 

@@ -1,3 +1,4 @@
+import { BullModule } from '@nestjs/bullmq';
 import { ConfigModule } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { TypeOrmModule, getRepositoryToken } from '@nestjs/typeorm';
@@ -22,6 +23,14 @@ describe('VideosModule', () => {
           load: [storageConfig, videosConfig],
         }),
         TypeOrmModule.forRoot(createTestDataSource(ALL_ENTITIES).options),
+        // VideosModule now owns the queue registration (SI-03.7); the root it needs is
+        // provided by AppModule in the real app, so the suite supplies it here.
+        BullModule.forRoot({
+          connection: {
+            host: process.env.REDIS_HOST ?? 'redis',
+            port: Number(process.env.REDIS_PORT ?? 6379),
+          },
+        }),
         VideosModule,
       ],
     }).compile();

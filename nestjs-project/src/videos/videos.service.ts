@@ -21,6 +21,7 @@ import type { CreateVideoDto } from './dto/create-video.dto';
 import { Video, VideoStatus } from './entities/video.entity';
 import { originalStorageKey } from './storage/storage.keys';
 import { StorageService, type StoredPart } from './storage/storage.service';
+import { VideosQueueService } from './videos-queue.service';
 
 const PG_UNIQUE_VIOLATION = '23505';
 const PUBLIC_ID_COLUMN = 'public_id';
@@ -116,6 +117,7 @@ export class VideosService {
     @Inject(storageConfig.KEY)
     private readonly storageConfiguration: ConfigType<typeof storageConfig>,
     private readonly storage: StorageService,
+    private readonly queue: VideosQueueService,
   ) {}
 
   async createDraft(
@@ -254,6 +256,12 @@ export class VideosService {
     // stays `draft` — the worker is the only writer that moves it to `processing`.
     upload.video.multipart_upload_id = null;
     const saved = await this.videoRepository.save(upload.video);
+
+    // Publish the processing job only after the row is committed: BullMQ and
+    // PostgreSQL are two systems, so a job enqueued before the commit could point at a
+    // row that does not exist (TD-01). A failed commit surfaces here and the queue
+    // stays empty.
+    await this.queue.enqueueProcessing(saved);
 
     return {
       id: saved.id,
