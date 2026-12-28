@@ -1,7 +1,7 @@
 # phase-03-videos — Progress
 
 **Status:** in_progress
-**SIs:** 4/12 completed
+**SIs:** 5/12 completed
 
 ### SI-03.1 — Test-Harness Corrections for the Definition of Done
 - **Status:** completed
@@ -123,9 +123,39 @@
     asserção dedicada no spec da entity.
 
 ### SI-03.5 — Object Storage Adapter
-- **Status:** pending
-- **Tests:** —
-- **Observations:** —
+- **Status:** completed
+- **Tests:** 13/13 nos três arquivos de storage (`storage.keys.spec.ts` unit,
+  `storage.service.spec.ts` unit, `storage.service.integration-spec.ts` contra o storage real do
+  Compose). Suíte completa: 29 suítes, 178 testes. e2e: 3 suítes, 52 testes.
+  `npx tsc --noEmit` exit 0. `npm run lint` exit 0 (0 erros; 40 warnings pré-existentes).
+  Limpeza conferida dentro do container do storage: nenhum objeto de fixture deixado.
+- **Observations:**
+  - A prova do multipart **não é vacuosa**: as duas partes de 5 MiB produzem ETags
+    **distintos** e `listParts` devolve cada um por parte (a fixture foi ajustada de propósito
+    para não gerar metades idênticas, com asserção de que o conjunto de ETags tem tamanho 2) —
+    é a evidência de que a retomada funciona.
+  - O client é construído com `forcePathStyle` e **os dois flags de checksum**
+    (`requestChecksumCalculation` e `responseChecksumValidation` em `WHEN_REQUIRED`). A
+    asserção do spec de unidade captura a configuração efetivamente passada ao `new S3Client`,
+    em vez de checar de novo o objeto de config — senão provaria nada.
+  - Bucket garantido de forma idempotente em `onModuleInit` (trata "já existe"/409 como
+    sucesso). O `StorageService` **não** foi registrado no `VideosModule`: esse é o wiring do
+    consumidor (SI-03.6), e registrá-lo agora forçaria `ConfigModule` no teste de unidade do
+    módulo, levando I/O para dentro de um teste unitário.
+  - `onModuleDestroy` com `s3.destroy()` foi acrescentado (não é um dos 8 métodos do contrato)
+    porque os sockets keep-alive de um client vivo impedem o processo do Jest de encerrar —
+    exatamente o tipo de vazamento que o SI-03.1 documentou no `CLAUDE.md`.
+  - **Revisão após a primeira entrega:** o adaptador tratava "upload não existe" igual a
+    "storage indisponível", devolvendo sempre 503. Isso obriga o SI-03.6 a responder erro de
+    servidor para o que é erro do cliente (uma conclusão de upload obsoleta, com upload id
+    abortado ou expirado). Foi pedido o refinamento: `StorageObjectNotFoundException`
+    (`STORAGE_OBJECT_NOT_FOUND`, 404) para `NoSuchUpload`/`NoSuchKey`/`NotFound` ou HTTP 404, e
+    `StorageException` (`STORAGE_ERROR`, 503) para o resto. O plano foi alinhado em três pontos
+    (Error Catalog, action técnica e dois critérios de aceite do SI-03.5) em vez de deixar a
+    documentação divergir do código.
+  - A limpeza do suite usa um client S3 cru local para `ListObjectsV2`/`DeleteObject`, porque o
+    adaptador deliberadamente não expõe delete; ele apaga só sob o prefixo da sua suíte. O
+    helper compartilhado de isolamento é o SI-03.10, que vai adotar os prefixos daqui.
 
 ### SI-03.6 — Video Draft Lifecycle and Upload Handshake API
 - **Status:** pending

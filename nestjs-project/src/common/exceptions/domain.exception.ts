@@ -54,3 +54,22 @@ export class ChannelNotFoundException extends DomainException {
     super('CHANNEL_NOT_FOUND', 404, 'Channel not found');
   }
 }
+
+// Carries a fixed, redacted message on purpose: the raw SDK error and the
+// storage credentials must never reach a response, a log, or an exception
+// message. The original failure is deliberately not attached as a cause.
+export class StorageException extends DomainException {
+  constructor() {
+    super('STORAGE_ERROR', 503, 'Object storage is unavailable');
+  }
+}
+
+// Distinct from StorageException on purpose: "the object/upload does not exist"
+// is a client-side condition (an aborted or expired upload, or a wrong upload
+// id), not a storage outage. The completion path (SI-03.6) must tell the two
+// apart. The message stays neutral and never carries the raw SDK error.
+export class StorageObjectNotFoundException extends DomainException {
+  constructor() {
+    super('STORAGE_OBJECT_NOT_FOUND', 404, 'Storage object not found');
+  }
+}

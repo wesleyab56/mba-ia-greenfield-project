@@ -143,7 +143,7 @@ _(empty — infrastructure only; exercised for real by the storage and queue int
 - Build the client with `forcePathStyle: true` plus `requestChecksumCalculation: 'WHEN_REQUIRED'` and `responseChecksumValidation: 'WHEN_REQUIRED'` — without both flags, presigned part uploads are rejected with `BadDigest` because the SDK signs a CRC32 over an empty body (verified in `library-refs.md`)
 - Add `src/videos/storage/storage.keys.ts` — deterministic per-video key builders for the original object and the thumbnail (TD-11's one-bucket, per-video-prefix scheme), so the worker and the API never disagree on a key
 - Ensure the bucket exists idempotently on module initialisation with `CreateBucketCommand` (the verified alternative to the entrypoint bootstrap), so a missing bucket is never a runtime surprise
-- Translate storage failures into a domain `StorageException` carrying `STORAGE_ERROR` and a 503, keeping credentials and raw SDK payloads out of the error surface
+- Translate storage failures into domain exceptions, keeping credentials and raw SDK payloads out of the error surface: `StorageException` carrying `STORAGE_ERROR` and a 503 for a genuine failure, and `StorageObjectNotFoundException` carrying `STORAGE_OBJECT_NOT_FOUND` and a 404 when the SDK reports a missing upload or object (`NoSuchUpload` / `NoSuchKey` / `NotFound`, or an HTTP 404) — so SI-03.6 can answer an obsolete completion as a client error instead of a server outage
 
 **Tests:**
 
@@ -159,8 +159,8 @@ _(empty — infrastructure only; exercised for real by the storage and queue int
 
 - The complete multipart round trip succeeds against the Compose storage with the client uploading each part through a presigned URL — no part is ever uploaded by the API
 - A ranged read returns exactly the requested byte window, and a full read returns 200 semantics with the object's total length
-- Aborting an upload makes a subsequent `listParts` fail with a not-found style error, proving the parts were released
-- A storage error surfaces as `STORAGE_ERROR` / 503 rather than as a leaked SDK error, and no credential appears in a log or response
+- Aborting an upload makes a subsequent `listParts` fail with the dedicated not-found error (`STORAGE_OBJECT_NOT_FOUND`, 404) rather than the generic `STORAGE_ERROR`, proving the parts were released and that a missing upload is classified as a client error
+- A genuine storage failure surfaces as `STORAGE_ERROR` / 503 rather than as a leaked SDK error, while a missing upload/object surfaces as `STORAGE_OBJECT_NOT_FOUND` / 404 — and no credential or raw SDK payload appears in a log or response
 - Storage fixtures created by the suite are removed per-suite so repeated runs start clean (the isolation helper lands in SI-03.10, which this suite adopts)
 
 ---
@@ -606,6 +606,7 @@ The `error` field carries the domain error code. For validation errors, `error` 
 | VIDEO_NOT_FOUND | 404 | Video not found | Any video endpoint with an unknown id, a video owned by another channel, or — for anonymous callers on stream/thumbnail — a video that is not `ready` |
 | VIDEO_UPLOAD_STATE_CONFLICT | 409 | Upload is no longer in progress | A handshake step called on a video whose status is not `draft` |
 | VIDEO_UPLOAD_INCOMPLETE | 409 | Upload is incomplete | POST /videos/:id/upload/complete where the submitted parts do not match what the storage holds |
+| STORAGE_OBJECT_NOT_FOUND | 404 | Storage object not found | A storage operation referenced an upload or object that does not exist — an aborted or expired multipart upload, or an unknown upload id; distinct from STORAGE_ERROR so an obsolete client call is not answered as a server outage |
 | STORAGE_ERROR | 503 | Object storage is unavailable | A storage operation fails or is rejected; the raw SDK error and credentials are never surfaced |
 | (no code) | — | — | Processing failures are **not** HTTP errors: they surface as `status: error` plus a redacted `error_message` on the video row, and are read through GET /videos/:id |
 
