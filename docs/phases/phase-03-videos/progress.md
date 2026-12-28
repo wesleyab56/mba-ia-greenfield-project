@@ -1,7 +1,7 @@
 # phase-03-videos — Progress
 
 **Status:** in_progress
-**SIs:** 5/12 completed
+**SIs:** 6/12 completed
 
 ### SI-03.1 — Test-Harness Corrections for the Definition of Done
 - **Status:** completed
@@ -158,9 +158,46 @@
     helper compartilhado de isolamento é o SI-03.10, que vai adotar os prefixos daqui.
 
 ### SI-03.6 — Video Draft Lifecycle and Upload Handshake API
-- **Status:** pending
-- **Tests:** —
-- **Observations:** —
+- **Status:** completed
+- **Tests:** 18/18 nos dois specs do SI (`videos.service.spec.ts` unit e
+  `videos.service.integration-spec.ts` com banco e storage reais); 14 no e2e próprio
+  (`test/videos.e2e-spec.ts`). Suíte completa: 31 suítes, 198 testes. e2e: 4 suítes, 66 testes.
+  `npx tsc --noEmit` exit 0. `npm run lint` exit 0 (0 erros; 40 warnings pré-existentes).
+- **Observations:**
+  - Os cinco endpoints batem com o contrato do plano: `POST /videos` 201; parts 200;
+    complete **202**; `DELETE` 204; `GET` 200; todos protegidos pelo guard global, com
+    `@ApiBearerAuth`, `ParseUUIDPipe` no `:id` e um `@ApiResponse` por erro referenciando
+    `ApiErrorEnvelope`. O status permanece `draft` por todo o handshake — quem o move para
+    `processing` é o worker (SI-03.8), como o TD-09 define.
+  - Os ETags **não** são persistidos: o Data Model não tem coluna para eles, então eles só
+    são enviados ao `CompleteMultipartUpload` e o `multipart_upload_id` é limpo na conclusão.
+    O texto antigo do plano dizia "persists the ETags"; era incoerência minha, corrigida no
+    próprio plano.
+  - `title` é obrigatório, como o contrato diz (1 a 200). A nota do Data Model falava em
+    derivar do filename quando ausente — também incoerência minha, alinhada ao contrato.
+  - **Ponto de atenção (desvio consciente de uma rule):** a checagem "parte além do
+    `part_count`" é feita no serviço e lança `BadRequestException`, porque o limite depende de
+    estado por vídeo que o `ValidationPipe` não enxerga. O desvio é o único caminho que produz
+    a forma exata que o contrato documenta (400 com `error: "VALIDATION_ERROR"` e `message`
+    como **array** de strings — o `ValidationExceptionFilter` herdado garante isso, e uma
+    exceção de domínio produziria `message` como string). A rule "service nunca lança exceção
+    HTTP" fica violada em um ponto, com comentário no código explicando. Fix futuro preferível:
+    um par exceção-de-domínio + filtro que reproduza o envelope de validação.
+  - **Refinamento após a primeira entrega:** o critério pede que uma conclusão com lista de
+    partes incompatível retorne 409 `VIDEO_UPLOAD_INCOMPLETE`. A primeira versão só chegava
+    nesse 409 quando o storage não conhecia o upload; uma parte com ETag errado viraria 503
+    (o storage responde `InvalidPart`, que o adaptador classifica como falha genérica). Agora o
+    serviço faz a decisão: chama `listParts`, compara as partes submetidas com as reais
+    (normalizando as aspas do ETag) e lança `VIDEO_UPLOAD_INCOMPLETE` na divergência, antes de
+    concluir. Com isso o 409 é uma decisão do nosso domínio, testável sem depender de qual
+    código o storage devolve — provado em unidade, integração (com `headObject` confirmando que
+    o objeto **não** foi finalizado) e e2e.
+  - `StorageService` passou a ser provider/export do `VideosModule` — o consumidor que faltava
+    desde o SI-03.5. Sem esse wiring o `onModuleInit` de garantia de bucket não rodava na
+    aplicação. O teste de unidade do módulo ganhou `ConfigModule` global por causa disso.
+  - A allowlist de tipos (AMB-1) é a configurada, validada antes de qualquer chamada ao
+    storage; o caminho de abort (AMB-2) existe e é provado. A regra de lifecycle do storage para
+    uploads nunca concluídos continua registrada como follow-up de produção, não como entregue.
 
 ### SI-03.7 — Queue Producer: The Processing Job
 - **Status:** pending

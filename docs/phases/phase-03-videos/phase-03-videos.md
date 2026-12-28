@@ -182,7 +182,7 @@ _(empty — infrastructure only; exercised for real by the storage and queue int
 | File | Layer | Verifies |
 |------|-------|----------|
 | `src/videos/videos.service.spec.ts` | Unit | size and content-type validation happens before any storage call; the status guard rejects parts and completion on a non-draft video; the `public_id` is retried on a unique violation |
-| `src/videos/videos.service.integration-spec.ts` | Integration | the draft row carries the caller's channel FK, public id and multipart upload id; a completed upload persists the ETags; aborting clears the upload id |
+| `src/videos/videos.service.integration-spec.ts` | Integration | the draft row carries the caller's channel FK, public id and multipart upload id; a completed upload finalises the multipart upload with the submitted parts, clears the upload id, and leaves the object readable at its final size; aborting clears the upload id |
 | `test/videos.e2e-spec.ts` | E2E | `POST /videos` returns 201 for a valid payload, 415 for a disallowed content type, 413 above the cap, 400 for a malformed body and 401 unauthenticated; parts/completion return 409 on an out-of-order call and 404 for an unknown id; `DELETE` returns 204 |
 
 **Dependencies:** SI-03.4, SI-03.5
@@ -392,7 +392,7 @@ _(empty — documentation only; the acceptance criteria are coherence with the c
 | id | uuid | PK, generated | Surrogate key, never exposed in a URL |
 | channel_id | uuid | FK → channels.id, not null | Owning channel; the video's `user` is resolved through it |
 | public_id | varchar(24) | unique, not null | TD-06 identifier; URL-safe, generated with `cuid2` and retried on a unique violation |
-| title | varchar(200) | not null | Set at draft creation (derived from the uploaded filename when the client sends no title) |
+| title | varchar(200) | not null | Set at draft creation from the request body; the API contract requires it (1-200 chars), so it is never derived from the filename |
 | status | enum | not null, default `draft` | Values: `draft`, `processing`, `ready`, `error` (TD-09) |
 | storage_key | varchar(255) | nullable | Key of the original object; null only before the multipart upload is created |
 | multipart_upload_id | varchar(255) | nullable | Storage upload id; cleared once the upload completes or aborts |
