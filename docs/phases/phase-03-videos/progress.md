@@ -1,7 +1,7 @@
 # phase-03-videos — Progress
 
 **Status:** in_progress
-**SIs:** 1/12 completed
+**SIs:** 2/12 completed
 
 ### SI-03.1 — Test-Harness Corrections for the Definition of Done
 - **Status:** completed
@@ -31,9 +31,29 @@
     masked it, so a configured database name was silently ignored. Recorded as IC-4.
 
 ### SI-03.2 — Phase Dependencies, Configuration Namespaces and Environment Schema
-- **Status:** pending
-- **Tests:** —
-- **Observations:** —
+- **Status:** completed
+- **Tests:** 14/14 nos dois arquivos do SI (`videos.config.spec.ts` 10 unit +
+  `env.validation.integration-spec.ts` 4 integration). Suíte completa: 24 suítes, 154 testes.
+  e2e: 3 suítes, 52 testes. `npx tsc --noEmit` exit 0. `npm run lint` exit 0 (0 erros,
+  40 warnings pré-existentes em arquivos herdados).
+- **Observations:**
+  - Conflito de peer-dependency genuíno: `typeorm@0.3.28` declara peer opcional
+    `ioredis@^5.0.4` (para o result cache, não usado aqui) e o bullmq 6 da fase exige
+    `ioredis@^6.2.0`. Sem resolução, `npm install` falha com ERESOLVE — e esse é o comando
+    de setup documentado. O agente havia adicionado um `.npmrc` com `legacy-peer-deps=true`;
+    testei e descartei: o flag resolve, mas desliga a checagem de peer na árvore inteira.
+    A solução adotada é um `overrides` direcionado em `package.json`
+    (`{"typeorm": {"ioredis": "^6.2.0"}}`), que resolve o mesmo conflito sem efeito
+    colateral. `npm install` passou a ser idempotente (segunda execução: "up to date").
+  - `queue.config.ts` usa atribuição direta para `password` (tipo `string | undefined`)
+    em vez de spread condicional: o spread faria o tipo inferido da factory virar união e
+    `ConfigType<typeof queueConfig>.password` ficaria inacessível no SI-03.7 sem cast.
+    O comportamento é o mesmo — a variável é opcional e nenhum valor é inventado.
+  - `package-lock.json` foi re-resolvido pelo npm (não editado à mão); a árvore direta
+    resolve nas versões exatas pretendidas.
+  - Bônus verificado pelo agente: boot real do app (`nest build` + `node dist/main`) sobe
+    sem erro de Joi/DI, e com `STORAGE_ACCESS_KEY` vazio o boot falha com
+    `"STORAGE_ACCESS_KEY" is not allowed to be empty` — o critério negativo do SI.
 
 ### SI-03.3 — Docker Compose Infrastructure: Object Storage and Queue
 - **Status:** pending
