@@ -1,7 +1,7 @@
 # phase-03-videos — Progress
 
 **Status:** in_progress
-**SIs:** 7/12 completed
+**SIs:** 8/12 completed
 
 ### SI-03.1 — Test-Harness Corrections for the Definition of Done
 - **Status:** completed
@@ -237,9 +237,47 @@
     suítes).
 
 ### SI-03.8 — Video Worker Runtime and Processing Pipeline
-- **Status:** pending
-- **Tests:** —
-- **Observations:** —
+- **Status:** completed
+- **Tests:** 10/10 nos quatro arquivos do SI (`metadata-extractor.integration-spec.ts`,
+  `thumbnail-generator.integration-spec.ts`, `video-processing.integration-spec.ts` e
+  `worker.module.spec.ts`), contra ffmpeg/ffprobe reais e banco, storage e Redis reais.
+  Suíte completa: 37 suítes, 218 testes. e2e: 4 suítes, 66 testes. `npx tsc --noEmit` exit 0.
+  `npm run lint` exit 0 (0 erros; 40 warnings pré-existentes).
+- **Observations:**
+  - **Prova de infraestrutura, não só de unidade:** o container `video-worker` sobe pelo
+    Compose e consome a fila de verdade. Com um rascunho semeado e uma fixture real enviada ao
+    storage, a linha foi observada `draft duration=null thumbnail_key=null` **antes** e
+    `ready duration=3 thumbnail_key=videos/.../thumbnail.jpg` com metadados preenchidos
+    **depois**, e a thumbnail foi confirmada no storage real (`headObject`,
+    `contentType=image/jpeg`). O log do worker prova que foi o **worker** que tratou o job, não
+    a API: `[VideoProcessingProcessor] No-op: video ... is already "ready"` no job reentregue.
+  - As fixtures são **geradas pelo próprio ffmpeg no setup** do teste (testsrc curto) e o caso
+    terminal usa um arquivo que não é vídeo decodificável — nada de binário commitado no
+    repositório.
+  - Mensagem de falha redatada de propósito: só entram no banco mensagens de uma allowlist de
+    exceções de domínio (com texto fixo). Qualquer outra virou `'Video processing failed'`. O
+    teste assere que `error_message` **não** contém `workDir`, `ffprobe`, `ffmpeg` nem `/tmp`, e
+    que `thumbnail_key` continua nulo no caso de erro.
+  - **Revisão de um ponto do plano:** o texto do SI dizia "confirme que a linha ainda está
+    `draft`", mas um guard literal de draft **quebraria os retries** do BullMQ (após a primeira
+    tentativa a linha está `processing`, então a segunda seria pulada e a linha nunca chegaria a
+    `error`). O guard segue o TD-09 (nenhuma transição sai de `ready`/`error`; um job
+    reentregue apenas refaz seus próprios artefatos): ele só retorna cedo para `ready`/`error`.
+    Ambos os comportamentos estão provados.
+  - `UsersModule` precisou ser importado no `worker.module.ts` (não estava no plano):
+    `VideosModule` puxa `Channel` via `ChannelsModule`, e `Channel` tem `@ManyToOne(() => User)`;
+    sem registrar `User`, o TypeORM estoura `Entity metadata for Channel#user was not found` na
+    conexão. `TypeOrmModule.forFeature([Video])` também foi importado direto porque o
+    `VideosModule` não re-exporta o token do repositório que o processor injeta.
+  - O `Dockerfile.dev` ganhou o mesmo `apt-get install ffmpeg` do `Dockerfile.worker`, para que
+    o comando de teste documentado (`npm test` dentro do container da API) exercite o caminho
+    real do ffmpeg em vez de mockar os binários (proibido pelo guia de testes). Custo: imagem de
+    dev mais pesada.
+  - `start:worker` roda de `ts-node` sobre o código montado, não de `dist`, no mesmo estilo do
+    script `seed` existente.
+  - **Não verificado:** o comportamento de drenar job em andamento num **SIGTERM**. Os dois
+    roots chamam `enableShutdownHooks()`, mas ninguém matou o container no meio de um job para
+    observar. Fica registrado como não verificado, não como entregue.
 
 ### SI-03.9 — Streaming, Download and Thumbnail Delivery
 - **Status:** pending

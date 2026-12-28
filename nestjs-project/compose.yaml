@@ -17,6 +17,26 @@ services:
       redis:
         condition: service_healthy
 
+  # The video worker (TD-03): a real long-running consumer of the same queue the API
+  # publishes to, in its own container so CPU-bound FFmpeg work never competes with
+  # request handling. The repo is bind-mounted like the API's, so it runs the current
+  # source through `start:worker` (not a `tail -f` placeholder), and it waits for the
+  # same db/redis/storage health the processing pipeline depends on.
+  video-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    volumes:
+      - .:/home/node/app
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      storage:
+        condition: service_healthy
+    restart: unless-stopped
+
   db:
     image: postgres:17
     ports:

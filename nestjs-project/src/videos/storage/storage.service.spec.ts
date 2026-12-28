@@ -1,5 +1,9 @@
 import { Test } from '@nestjs/testing';
 import type { TestingModule } from '@nestjs/testing';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Readable } from 'node:stream';
 import storageConfig from '../../config/storage.config';
 import {
   StorageException,
@@ -132,6 +136,91 @@ describe('StorageService', () => {
     });
 
     await expect(service.onModuleInit()).resolves.toBeUndefined();
+  });
+
+  it('stores a small object with the given key and content type', async () => {
+    const send = getSendMock();
+    send.mockResolvedValue({});
+
+    const body = Buffer.from('thumbnail-bytes');
+    await service.putObject('videos/x/thumbnail.jpg', body, 'image/jpeg');
+
+    // The argument the service really handed the (spied) client — key and type
+    // included, so the worker's thumbnail upload cannot silently drop its MIME type.
+    const command = send.mock.calls[0][0];
+    expect(command.input).toMatchObject({
+      Bucket: CONFIG.bucket,
+      Key: 'videos/x/thumbnail.jpg',
+      ContentType: 'image/jpeg',
+    });
+  });
+
+  it('maps a putObject SDK failure to StorageException without leaking it', async () => {
+    const send = getSendMock();
+    send.mockRejectedValue(
+      new Error('AccessDenied: secret key "test-secret-key" rejected'),
+    );
+
+    const error = await service
+      .putObject('videos/x/thumbnail.jpg', Buffer.from('x'), 'image/jpeg')
+      .catch((err: unknown) => err);
+
+    expect(error).toBeInstanceOf(StorageException);
+    expect(error).toMatchObject({
+      errorCode: 'STORAGE_ERROR',
+      httpStatus: 503,
+    });
+    expect((error as Error).message).toBe('Object storage is unavailable');
+    expect((error as Error).message).not.toContain('test-secret-key');
+  });
+
+  it('streams an object body to a file on disk', async () => {
+    const send = getSendMock();
+    const workDir = await mkdtemp(join(tmpdir(), 'storage-adapter-tofile-'));
+    const targetPath = join(workDir, 'original');
+
+    try {
+      send.mockResolvedValue({
+        Body: Readable.from([Buffer.from('hello-object')]),
+      });
+
+      await service.getObjectToFile('videos/x/original', targetPath);
+
+      const written = await readFile(targetPath);
+      expect(written.toString()).toBe('hello-object');
+    } finally {
+      await rm(workDir, { recursive: true, force: true });
+    }
+  });
+
+  it('maps a getObjectToFile failure to StorageObjectNotFoundException / 404', async () => {
+    const send = getSendMock();
+    send.mockRejectedValue({
+      name: 'NoSuchKey',
+      $metadata: { httpStatusCode: 404 },
+    });
+
+    const error = await service
+      .getObjectToFile('videos/x/original', '/tmp/does-not-matter')
+      .catch((err: unknown) => err);
+
+    expect(error).toBeInstanceOf(StorageObjectNotFoundException);
+    expect(error).toMatchObject({
+      errorCode: 'STORAGE_OBJECT_NOT_FOUND',
+      httpStatus: 404,
+    });
+  });
+
+  it('maps a missing body on getObjectToFile to StorageException', async () => {
+    const send = getSendMock();
+    send.mockResolvedValue({});
+
+    const error = await service
+      .getObjectToFile('videos/x/original', '/tmp/does-not-matter')
+      .catch((err: unknown) => err);
+
+    expect(error).toBeInstanceOf(StorageException);
+    expect((error as Error).message).toBe('Object storage is unavailable');
   });
 
   function getSendMock(): jest.Mock {

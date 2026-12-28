@@ -13,11 +13,14 @@ import {
   GetObjectCommand,
   HeadObjectCommand,
   ListPartsCommand,
+  PutObjectCommand,
   S3Client,
   UploadPartCommand,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import { createWriteStream } from 'node:fs';
 import type { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import storageConfig from '../../config/storage.config';
 import {
   StorageException,
@@ -256,6 +259,55 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
         contentType: out.ContentType,
         acceptRanges: out.AcceptRanges,
       };
+    } catch (err) {
+      throw this.toDomainException(err);
+    }
+  }
+
+  /**
+   * Store a small object (the worker's generated thumbnail) with an explicit
+   * content type. `body` accepts a `Buffer` or a `Readable`, so a caller can stream
+   * a file straight off disk (`createReadStream(path)`) instead of buffering it.
+   * The thumbnail is small, so the in-memory path is also acceptable; the API-level
+   * multipart flow, not this method, is what handles the large originals.
+   */
+  async putObject(
+    key: string,
+    body: Buffer | Readable,
+    contentType: string,
+  ): Promise<void> {
+    try {
+      await this.s3.send(
+        new PutObjectCommand({
+          Bucket: this.config.bucket,
+          Key: key,
+          Body: body,
+          ContentType: contentType,
+        }),
+      );
+    } catch (err) {
+      throw this.toDomainException(err);
+    }
+  }
+
+  /**
+   * Stream an object to a local file. The body is piped straight to disk, so a
+   * multi-gigabyte original never lands in the worker's heap — the download is to
+   * a temporary file the worker deletes after processing, not into memory. A failure
+   * partway through the stream surfaces as a `StorageException` rather than an empty
+   * file, so the caller never treats a truncated download as a valid input.
+   */
+  async getObjectToFile(key: string, filePath: string): Promise<void> {
+    try {
+      const out = await this.s3.send(
+        new GetObjectCommand({ Bucket: this.config.bucket, Key: key }),
+      );
+
+      if (!out.Body) {
+        throw new StorageException();
+      }
+
+      await pipeline(out.Body as Readable, createWriteStream(filePath));
     } catch (err) {
       throw this.toDomainException(err);
     }
