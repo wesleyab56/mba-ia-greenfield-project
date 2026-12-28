@@ -42,12 +42,12 @@ Contém os fundamentos visuais do StreamTube — tokens (cores, tipografia, espa
 O projeto é um monorepo baseado em containers Docker. Cada subprojeto sobe sua própria stack via `docker compose`.
 
 - **Frontend** (Next.js 16, App Router + React Server Components) — interface da plataforma. Segue o **modelo BFF**: o navegador nunca chama a API NestJS diretamente; todo tráfego passa por Route Handlers same-origin em `app/api/**`, que fazem proxy server-side para a API.
-- **API** (NestJS 11) — regras de negócio, autenticação (JWT + refresh token rotation), envio de e-mails e acesso ao banco.
-- **Database** (PostgreSQL 17) — usuários, canais e tokens de autenticação.
-- **Email Service** (Mailpit) — captura os e-mails transacionais (confirmação de conta e recuperação de senha) em uma UI local.
-- **Video Worker** (FFmpeg) — processamento de vídeos *(planejado — Fase 03)*.
-- **Object Storage** (S3/MinIO) — arquivos de vídeo e thumbnails *(planejado — Fase 03)*.
-- **Message Queue** — fila de processamento de vídeos *(planejado — Fase 03)*.
+- **API** (`nestjs-api`, NestJS 11) — regras de negócio, autenticação (JWT + refresh token rotation), upload/streaming de vídeos, envio de e-mails e acesso ao banco.
+- **Database** (`db`, PostgreSQL 17) — usuários, canais, vídeos e tokens de autenticação.
+- **Email Service** (`mailpit`) — captura os e-mails transacionais (confirmação de conta e recuperação de senha) em uma UI local.
+- **Video Worker** (`video-worker`, FFmpeg) — consome a fila `video-processing` e processa os vídeos (duração, metadados e thumbnail).
+- **Object Storage** (`storage`, RustFS — S3-compatible) — arquivos de vídeo e thumbnails.
+- **Message Queue** (`redis` + BullMQ) — fila `video-processing` de processamento de vídeos.
 
 O diagrama de arquitetura completo (C4) está em `docs/diagrams/software-arch.mermaid`.
 
@@ -55,12 +55,12 @@ O diagrama de arquitetura completo (C4) está em `docs/diagrams/software-arch.me
 
 Os dois subprojetos têm stacks Docker **separadas**. Suba primeiro o backend, rode as migrations e depois o frontend.
 
-### 1. Backend (NestJS + PostgreSQL + Mailpit)
+### 1. Backend (NestJS + worker + PostgreSQL + Redis + storage + Mailpit)
 
 ```bash
 cd nestjs-project
 
-# Sobe API, banco e Mailpit
+# Sobe a stack completa (API, worker, banco, Redis, storage e Mailpit)
 docker compose up -d
 
 # Instala dependências (apenas na primeira vez)
@@ -80,6 +80,8 @@ Serviços disponíveis:
 | API NestJS | http://localhost:3000 |
 | PostgreSQL | `localhost:5432` (db/user/senha: `streamtube`) |
 | Mailpit (UI de e-mails) | http://localhost:8025 |
+| Object Storage (RustFS) | S3 em http://localhost:9000 · console http://localhost:9001 |
+| Redis (fila BullMQ) | interno à rede do Compose (`redis:6379`, sem publish) |
 | Swagger (opcional) | http://localhost:3000/api/docs — habilite com `SWAGGER_ENABLED=true` |
 
 ### 2. Frontend (Next.js)

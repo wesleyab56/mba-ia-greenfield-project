@@ -2,6 +2,16 @@ FROM node:25.6.0-slim
 
 RUN apt update && apt install -y procps curl
 
+# ffmpeg/ffprobe are exercised for real by the video-processing integration suites
+# (SI-03.8): they probe a synthetic fixture and extract a real thumbnail. The project
+# runs every suite in this container, so without ffmpeg here the pipeline could only
+# be tested by mocking the binaries (forbidden by the testing guide). The image is
+# heavier; the gain is that `npm test` runs the same ffmpeg path the worker uses. The
+# install is the same one Dockerfile.worker uses.
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ffmpeg \
+ && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /home/node/app
 
 USER node

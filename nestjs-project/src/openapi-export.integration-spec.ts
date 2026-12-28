@@ -128,4 +128,106 @@ describe('exportSpec (integration)', () => {
       }
     }
   });
+
+  // The videos capability (Fase 03): the export artifact must carry every route the
+  // controller serves, so a later phase cannot silently drop an operation without
+  // the suite failing (the frontend freshness check reads the same artifact).
+  const videoOperations: Array<{ path: string; method: string }> = [
+    { path: '/videos', method: 'post' },
+    { path: '/videos/{id}/upload/parts', method: 'post' },
+    { path: '/videos/{id}/upload/complete', method: 'post' },
+    { path: '/videos/{id}/upload', method: 'delete' },
+    { path: '/videos/{id}', method: 'get' },
+    { path: '/videos/{id}/stream', method: 'get' },
+    { path: '/videos/{id}/download', method: 'get' },
+    { path: '/videos/{id}/thumbnail', method: 'get' },
+  ];
+
+  const operationAt = (
+    path: string,
+    method: string,
+  ): Record<string, unknown> => {
+    const paths = document.paths as Record<
+      string,
+      Record<string, Record<string, unknown>>
+    >;
+    return paths[path][method];
+  };
+
+  it('exports every videos path with its operation', () => {
+    for (const { path, method } of videoOperations) {
+      const operation = operationAt(path, method);
+      expect(operation).toBeDefined();
+    }
+  });
+
+  it('every videos operation carries a non-empty summary and the videos tag', () => {
+    for (const { path, method } of videoOperations) {
+      const operation = operationAt(path, method);
+      expect(typeof operation.summary).toBe('string');
+      expect((operation.summary as string).length).toBeGreaterThan(0);
+      const tags = operation.tags as string[];
+      expect(tags).toContain('videos');
+    }
+  });
+
+  it('protected videos operations require the access-token scheme', () => {
+    const protectedOperations = [
+      { path: '/videos', method: 'post' },
+      { path: '/videos/{id}/upload/parts', method: 'post' },
+      { path: '/videos/{id}/upload/complete', method: 'post' },
+      { path: '/videos/{id}/upload', method: 'delete' },
+      { path: '/videos/{id}', method: 'get' },
+      { path: '/videos/{id}/download', method: 'get' },
+    ];
+
+    for (const { path, method } of protectedOperations) {
+      const operation = operationAt(path, method);
+      const security = operation.security as Array<Record<string, unknown>>;
+      expect(security).toBeDefined();
+      expect(security.some((req) => 'access-token' in req)).toBe(true);
+    }
+  });
+
+  it('optional-auth videos operations declare no security requirement', () => {
+    const optionalAuthOperations = [
+      { path: '/videos/{id}/stream', method: 'get' },
+      { path: '/videos/{id}/thumbnail', method: 'get' },
+    ];
+
+    for (const { path, method } of optionalAuthOperations) {
+      const operation = operationAt(path, method);
+      expect(operation.security).toBeUndefined();
+    }
+  });
+
+  it('every documented videos error response references ApiErrorEnvelope', () => {
+    const apiErrorRef = '#/components/schemas/ApiErrorEnvelope';
+
+    for (const { path, method } of videoOperations) {
+      const operation = operationAt(path, method);
+      const responses = operation.responses as Record<
+        string,
+        Record<string, unknown>
+      >;
+
+      const errorResponses = Object.entries(responses).filter(
+        ([status]) => Number(status) >= 400,
+      );
+
+      // Every videos operation documents at least one error; otherwise the check
+      // below would pass vacuously.
+      expect(errorResponses.length).toBeGreaterThan(0);
+
+      for (const [, response] of errorResponses) {
+        const content = response.content as Record<
+          string,
+          Record<string, unknown>
+        >;
+        const jsonContent = content['application/json'];
+        const schema = jsonContent.schema as Record<string, unknown>;
+        expect(schema['$ref']).toBe(apiErrorRef);
+      }
+    }
+  });
 });
