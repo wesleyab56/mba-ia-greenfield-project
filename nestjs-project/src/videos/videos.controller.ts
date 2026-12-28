@@ -19,6 +19,7 @@ import {
   ApiTags,
   getSchemaPath,
 } from '@nestjs/swagger';
+import { SkipThrottle } from '@nestjs/throttler';
 import type { Response } from 'express';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { OptionalAuth } from '../auth/decorators/optional-auth.decorator';
@@ -303,6 +304,14 @@ export class VideosController {
   // Anonymous playback of a `ready` video is deliberate (Fase 05's viewer links
   // straight to it), so the route is optional-auth rather than protected: a token is
   // accepted and identifies the caller, but is not required.
+  //
+  // The media delivery routes (`stream`, `download`, `thumbnail`) are exempt from the
+  // global throttle (SI-03.13). The global guard defaults to 10 requests/minute and was
+  // written for the auth endpoints; a video player — and Fase 04's thumbnail grid —
+  // legitimately issues far more than that, and these routes are high-volume, repeatable
+  // and read-only. The exemption is deliberately scoped to these three routes: the upload
+  // handshake and the auth endpoints stay under the default.
+  @SkipThrottle()
   @Get(':id/stream')
   @OptionalAuth()
   @HttpCode(HttpStatus.OK)
@@ -373,6 +382,9 @@ export class VideosController {
     });
   }
 
+  // Same media-delivery exemption as `stream` (SI-03.13): high-volume, repeatable,
+  // read-only delivery that the auth-oriented global default would throttle.
+  @SkipThrottle()
   @Get(':id/download')
   @ApiBearerAuth('access-token')
   @ApiOperation({
@@ -409,6 +421,9 @@ export class VideosController {
     response.redirect(HttpStatus.FOUND, url);
   }
 
+  // Same media-delivery exemption as `stream` (SI-03.13): a thumbnail grid issues many
+  // of these, and they are high-volume, repeatable and read-only.
+  @SkipThrottle()
   @Get(':id/thumbnail')
   @OptionalAuth()
   @HttpCode(HttpStatus.OK)

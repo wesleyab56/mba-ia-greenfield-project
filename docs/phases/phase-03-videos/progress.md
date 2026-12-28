@@ -1,7 +1,7 @@
 # phase-03-videos — Progress
 
 **Status:** in_progress
-**SIs:** 10/12 completed
+**SIs:** 13/13 completed
 
 ### SI-03.1 — Test-Harness Corrections for the Definition of Done
 - **Status:** completed
@@ -401,11 +401,150 @@
     job nas três, sem depender de ordem de descoberta nem de sorte.
 
 ### SI-03.11 — OpenAPI Artifact Regeneration and Mirroring
-- **Status:** pending
-- **Tests:** —
-- **Observations:** —
+- **Status:** completed
+- **Tests:** `src/openapi-export.integration-spec.ts` 14/14 (5 asserções novas sobre os
+  `/videos`), dentro do container. `nestjs-project/openapi.json` e
+  `next-frontend/openapi.json` byte-idênticos (`cmp` exit 0). Gates completos no fim das
+  três partes.
+- **Observations:**
+  - **Divergência do passo literal do plano (reportada, não escondida):** o SI diz
+    "rebuild so the plugin regenerates `src/metadata.ts`". Neste projeto o `metadata.ts`
+    **não é regenerado** — ele é um *stub* deliberado (cabeçalho do arquivo e comentário
+    no `main.ts`): o plugin do `@nestjs/swagger` roda pelo caminho do **AST transformer do
+    tsc** e injeta `_OPENAPI_METADATA_FACTORY` **dentro das classes compiladas**, então
+    nenhum arquivo separado é gerado. `npm run build` não altera o md5 do arquivo
+    (`4b6422c659d495b1321907609ede2e87`, igual antes e depois). A capacidade que o critério
+    pede — "nenhum controller novo fora dos metadados gerados" — **está satisfeita por outro
+    meio**, provado: `dist/videos/dto/{create-video,sign-parts,complete-upload}.dto.js`
+    contêm o factory com os campos novos (`title`/`filename`/`content_type`/`size_bytes`…),
+    e os schemas `CreateVideoDto`/`SignPartsDto`/`CompleteUploadDto` aparecem no documento
+    exportado. Ou seja, o artefato gerado (o `openapi.json`) reflete os DTOs; o arquivo
+    `metadata.ts` é um stub por desenho e não é o lugar onde os DTOs vivem.
+  - **Antes:** `nestjs-project/openapi.json` (versionado, único commit `2953d69`) estava
+    **stale** — só as 10 rotas de auth, zero `/videos`. Depois de `npm run openapi:export`
+    no container: **8 operações de `/videos`** (as 5 do handshake + `GET :id`, `stream`,
+    `download`, `thumbnail`), `tags: ['videos']`, `summary` não-vazio em todas, e
+    `components.schemas` agora inclui os três DTOs de vídeo.
+  - Esquemas de segurança conferidos no artefato: as 6 rotas protegidas exigem
+    `access-token`; `stream` e `thumbnail` (optional-auth) **não** declararam `security` —
+    ambos os estados assertados no spec novo.
+  - Toda resposta de erro documentada das operações de vídeo referencia
+    `#/components/schemas/ApiErrorEnvelope` (400/401/404/409/413/415), conferido por
+    asserção não-vacuosa (cada operação tem ≥1 erro documentado antes do loop de refs).
+  - **`next-frontend/openapi.json` é gitignored** (`next-frontend/.gitignore:42`) — é o
+    espelho local, não um arquivo versionado; o script de host `scripts/sync-openapi.sh`
+    copia `nestjs-project/openapi.json` → `next-frontend/openapi.json` a partir da raiz do
+    repositório (caminhos relativos). Rodado; `cmp` sai 0; md5 dos dois =
+    `48f01c3da45d529557378bbd8ae5424a`.
+  - **Não verificado:** o workflow de CI citado pelo `next-frontend/CLAUDE.md`
+    (`.github/workflows/openapi-freshness.yml`) **não existe** neste checkout —
+    `next-frontend/.github/` não está presente. O espelho foi deixado byte-idêntico (que é
+    o que o check exigiria), mas não observei o check rodando.
 
 ### SI-03.12 — Documentation for the Videos Capability
-- **Status:** pending
-- **Tests:** —
-- **Observations:** —
+- **Status:** completed
+- **Tests:** nenhum teste próprio (SI de documentação; os critérios são de coerência com o
+  código). Coerência provada por varredura: todos os caminhos, scripts e nomes citados
+  existem (ver Observações — cada afirmação conferida no arquivo-fonte).
+- **Observations:**
+  - Arquivos atualizados: `nestjs-project/CLAUDE.md`, `CLAUDE.md` (raiz),
+    `nestjs-project/README.md`, `docs/phases/phase-03-videos/context.md`. **Extra, fora da
+    lista literal:** `README.md` (raiz) — três linhas marcavam worker/storage/fila como
+    *"(planejado — Fase 03)"* e a lista de containers estava stale; corrijo-as para o estado
+    entregue porque o critério de coerência cobre "nenhum documento pode afirmar [estado
+    stale]" e o próprio enunciado fala em trocar o object storage "planejado". Reportado aqui.
+  - **`nestjs-project/CLAUDE.md`:** lista de serviços passa a nomear os seis serviços do
+    `compose.yaml` (`nestjs-api`, `video-worker`, `db`, `redis`, `storage`, `mailpit`) com
+    portas reais; comando `npm run start:worker` adicionado ao bloco container-only; nova
+    seção **Videos Capability (Fase 03)** com o layout de `src/videos/`, o worker root
+    `src/worker/`, a divisão fila/worker, a tabela de 8 endpoints e o ciclo de status
+    (`draft → processing → ready | error`). As seções de `--forceExit` (SI-03.1) e de
+    isolamento de suítes (SI-03.10) **não foram tocadas** — não duplicadas nem contrariadas.
+  - **`CLAUDE.md` da raiz:** `Message Queue (TBD)` → `redis + BullMQ`; `Object Storage
+    (S3/MinIO)` → `storage`, RustFS (S3-compatible); demais containers nomeados com os
+    serviços do `compose.yaml` (o `redis` deixou de ser um "TBD" abstrato e virou o container
+    real). Nova seção com o módulo `videos`, os 8 endpoints e o ciclo de status, marcando
+    explicitamente que edição/visibilidade/página do player são da Fase 04/05.
+  - **`nestjs-project/README.md`:** infra up (stack de seis serviços), fluxo ponta a ponta
+    (upload → processamento → streaming), tabela de endpoints e exemplos `curl` de cada um
+    (draft, parts, complete, abort, poll, stream com `Range`, download, thumbnail). Os
+    exemplos usam os campos reais dos DTOs (`title`/`filename`/`content_type`/`size_bytes`;
+    `part_numbers`; `parts[].part_number`/`etag`) e os status reais (201/200/202/204/200/206/302).
+  - **`context.md`:** o bullet stale do guard em `## Inherited Conventions` foi corrigido —
+    de "public routes opt out with `@Public()`" (dois estados) para os **três** estados
+    (`@Public()`, `@OptionalAuth()` e protegido por padrão), com a regra "token presente e
+    inválido continua 401", conferida em `src/auth/guards/jwt-auth.guard.ts` e
+    `src/auth/decorators/optional-auth.decorator.ts`.
+  - **Conferência item a item (afirmação → arquivo onde verifiquei):**
+    - `src/videos/*` (módulo, controller, service, producer, constants, dto×3, entity) e
+      `src/videos/storage/{storage.service,storage.keys}.ts` e
+      `src/videos/processing/{video-processing.processor,metadata-extractor,thumbnail-generator}.ts`
+      → `ls` do diretório (todos OK).
+    - `src/worker/{main,worker.module}.ts` e providers `MetadataExtractor`/`ThumbnailGenerator`/
+      `VideoProcessingProcessor` → `worker.module.ts` (providers) e `ls src/worker`.
+    - Endpoints `/videos/...` e status HTTP → `src/videos/videos.controller.ts`.
+    - Auth por rota (`access-token` vs optional) → decorators no controller (`@OptionalAuth()`
+      em `stream`/`thumbnail`; `@ApiBearerAuth('access-token')` nas demais).
+    - Ciclo de status → `enum VideoStatus` em `src/videos/entities/video.entity.ts`
+      (`draft`/`processing`/`ready`/`error`) e `@Processor(VIDEO_QUEUE_NAME)` no processor.
+    - Serviços/portas → `compose.yaml`; comandos (`start:worker`, `start:dev`, `build`,
+      `start:prod`, `test`, `test:e2e`, `test:cov`, `migration:run`, `openapi:export`)
+      → `package.json` `scripts`; `SWAGGER_ENABLED` → `src/config/env.validation.ts`;
+      constantes `VIDEO_QUEUE_NAME`/`PROCESS_VIDEO_JOB_NAME`/`MEDIA_PRESIGN_EXPIRATION_SECONDS`
+      → `src/videos/videos.constants.ts`; `docs/diagrams/software-arch.mermaid` → `ls docs/diagrams`.
+    - Varredura scriptada: 20/20 caminhos OK, 9/9 scripts OK, `SWAGGER_ENABLED` presente,
+      3/3 constantes presentes.
+  - **Ponto não tocado (fora do escopo pedido, registrado):** outro bullet de
+    `## Inherited Conventions` afirma que `src/metadata.ts` "is produced by the `@nestjs/swagger`
+    CLI plugin". Conforme o SI-03.11 provou, neste projeto `metadata.ts` é um *stub* deliberado
+    e os metadados são injetados nas classes compiladas. O enunciado do SI-03.12 mandava corrigir
+    **o bullet do guard** (feito); este outro bullet é pré-existente (herdado das decisões
+    correlatas) e **não** foi alterado — fica registrado como incoerência residual, não escondida.
+  - **Nada foi inventado:** nenhum endpoint, arquivo, env ou comando citado é hipotético. Onde
+    a Fase 04/05 aparece, foi dito explicitamente que está fora desta fase.
+
+### SI-03.13 — Throttling Policy for the Media Delivery Routes
+- **Status:** completed
+- **Tests:** `test/video-streaming.e2e-spec.ts` agora 16 testes (1 novo:
+  "exempts media delivery while an auth endpoint under the same storage still throttles").
+  e2e: 5 suítes, 82 testes. Suíte completa: 39 suítes, 228 testes — **com o container
+  `video-worker` NO AR**. `npx tsc --noEmit` exit 0. `npm run lint` exit 0 (0 erros,
+  40 warnings pré-existentes).
+- **Observations:**
+  - **Saída crua do caso novo** (storage do throttler deliberadamente **não** limpo durante o
+    caso, e restaurado no `finally`):
+    - `SI-03.13 stream: 12 range requests → [206,206,206,206,206,206,206,206,206,206,206,206]`
+      — **doze** requisições `Range` na rota de stream, nenhuma 429 (todas 206).
+    - `SI-03.13 thumbnail: 12 requests → [302,302,302,302,302,302,302,302,302,302,302,302]`
+      — a rota de thumbnail se comporta igual (nenhuma 429).
+    - `SI-03.13 auth: 12 login requests → [401,401,401,401,401,401,401,401,401,429,429,429]`
+      — o endpoint de auth sob o **mesmo** storage ainda estoura 429 após o limite de dez,
+      provando que a isenção é **escopada** e não um desligamento global.
+  - **A mudança é deliberadamente estreita:** `@SkipThrottle()` só nas três rotas de entrega
+    de mídia (`GET /videos/:id/stream`, `:id/download`, `:id/thumbnail`), cada uma com
+    comentário registrando o porquê (alto volume, repetível, somente-leitura, contra um limite
+    de 10/min pensado para auth). **Nada mais** foi isentado — o handshake de upload e os
+    endpoints de auth seguem sob o default global (o teste companheiro prova isso). O
+    `ThrottlerGuard` continua `APP_GUARD` global em `src/auth/auth.module.ts`
+    (`[{ ttl: 60000, limit: 10 }]`), junto da única isenção anterior (`@SkipThrottle()` no
+    `AppController`).
+  - **Restauração de estado:** o caso limpa `throttlerStorage.storage.clear()` num `finally`;
+    o `beforeEach` da suíte já limpa antes de cada teste. Sem isso, os contadores do
+    companheiro vazariam para os outros testes da suíte (é exatamente o motivo de o verde
+    anterior **não** provar a política — os e2e limpavam o storage entre testes).
+  - **Como o companheiro é não-vacuoso:** `POST /auth/login` é `@Public()`, então o
+    `JwtAuthGuard` (registrado antes do `ThrottlerGuard`) libera e o throttler **contabiliza**
+    a requisição mesmo quando ela falha (401 credenciais) — logo o 429 aparece de fato, em vez
+    de o endpoint nunca chegar ao throttle. Os requests de mídia, por estarem isentos, não
+    contam; por isso os 12 de stream e os 12 de thumbnail não derrubam o orçamento de auth.
+  - Arquivos alterados: `src/videos/videos.controller.ts` (import de `SkipThrottle` + os três
+    decorators com comentário) e `test/video-streaming.e2e-spec.ts` (novo `describe`).
+  - **Não alterados (por limite do SI):** `auth.module.ts`, `app.controller.ts`, a config e
+    qualquer outro endpoint — o SI pede a mudança estreita, não um redesenho da política.
+
+## Final gates (após as três partes, com o container `video-worker` NO AR)
+
+- `npx tsc --noEmit` → exit 0.
+- `npm run lint` → exit 0 (0 erros, 40 warnings pré-existentes).
+- `npm test` (unit + integration) → exit 0, **39/39 suítes, 228/228 testes**.
+- `npm run test:e2e` → exit 0, **5/5 suítes, 82/82 testes**.

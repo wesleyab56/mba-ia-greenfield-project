@@ -496,4 +496,78 @@ describe('Video streaming, download and thumbnail (e2e)', () => {
       expect(res.body.error).toBe('VIDEO_NOT_FOUND');
     });
   });
+
+  // SI-03.13 — the throttling policy. The global `ThrottlerGuard` defaults to 10
+  // requests / 60s per IP and was written for the auth endpoints, but a player issues
+  // far more than that. The three media delivery routes are exempt; this test proves the
+  // exemption is *scoped*, not a global disable: it issues more than the default limit to
+  // the media routes and to an auth endpoint under the same, deliberately-uncleared
+  // throttler storage. The `beforeEach` clears the storage before each test, so the counts
+  // here are this test's own; the `finally` restores the empty state so no count leaks out.
+  describe('Throttling policy for the media delivery routes (SI-03.13)', () => {
+    const OVER_LIMIT = 12; // one more than the default limit of ten
+
+    it('exempts media delivery while an auth endpoint under the same storage still throttles', async () => {
+      try {
+        const owner = await registerConfirmedOwner(
+          'throttle-media@example.com',
+        );
+        const video = await createFixtureVideo({
+          channelId: owner.channelId,
+          title: 'Throttle video',
+          status: VideoStatus.Ready,
+          withThumbnail: true,
+        });
+
+        // 1. More than the default limit of ranged stream requests, no throttle cleared.
+        const streamStatuses: number[] = [];
+        for (let i = 0; i < OVER_LIMIT; i++) {
+          const res = await request(app.getHttpServer())
+            .get(`/videos/${video.id}/stream`)
+            .set('Authorization', `Bearer ${owner.token}`)
+            .set('Range', 'bytes=0-99')
+            .buffer(true)
+            .parse(binaryParser);
+          streamStatuses.push(res.status);
+        }
+        console.log(
+          `SI-03.13 stream: ${OVER_LIMIT} range requests → ${JSON.stringify(streamStatuses)}`,
+        );
+        expect(streamStatuses).not.toContain(429);
+        expect(streamStatuses.every((status) => status === 206)).toBe(true);
+
+        // 2. The thumbnail route behaves the same: high-volume, never 429.
+        const thumbnailStatuses: number[] = [];
+        for (let i = 0; i < OVER_LIMIT; i++) {
+          const res = await request(app.getHttpServer())
+            .get(`/videos/${video.id}/thumbnail`)
+            .set('Authorization', `Bearer ${owner.token}`);
+          thumbnailStatuses.push(res.status);
+        }
+        console.log(
+          `SI-03.13 thumbnail: ${OVER_LIMIT} requests → ${JSON.stringify(thumbnailStatuses)}`,
+        );
+        expect(thumbnailStatuses).not.toContain(429);
+        expect(thumbnailStatuses.every((status) => status === 302)).toBe(true);
+
+        // 3. A public auth endpoint shares the same, still-uncleared storage and must
+        //    still throttle — the proof that the media exemption is scoped, not global.
+        const authStatuses: number[] = [];
+        for (let i = 0; i < OVER_LIMIT; i++) {
+          const res = await request(app.getHttpServer())
+            .post('/auth/login')
+            .send({ email: 'nobody@example.com', password: 'password123' });
+          authStatuses.push(res.status);
+        }
+        console.log(
+          `SI-03.13 auth: ${OVER_LIMIT} login requests → ${JSON.stringify(authStatuses)}`,
+        );
+        expect(authStatuses).toContain(429);
+        expect(authStatuses[authStatuses.length - 1]).toBe(429);
+      } finally {
+        // Restore the throttler state so this test does not break the rest of the suite.
+        throttlerStorage.storage.clear();
+      }
+    });
+  });
 });

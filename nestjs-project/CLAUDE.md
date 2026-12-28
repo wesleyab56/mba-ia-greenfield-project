@@ -31,9 +31,13 @@ docker compose exec nestjs-api npm install
 docker compose exec nestjs-api npm run start:dev
 ```
 
-Services:
-- `nestjs-api` — NestJS API, port `3000`
+Services (the Compose services in `compose.yaml`):
+- `nestjs-api` — NestJS API (HTTP), port `3000`
+- `video-worker` — the standalone processing consumer (TD-03); it runs `npm run start:worker` and opens no port
 - `db` — PostgreSQL 17, port `5432`, database `streamtube`, user/password `streamtube`
+- `redis` — Redis 7, the BullMQ backing store; port `6379`, reachable only on the Compose network (not published)
+- `storage` — RustFS, the S3-compatible object store for video objects and thumbnails; ports `9000` / `9001`
+- `mailpit` — SMTP capture for transactional e-mail; port `1025` (SMTP) / `8025` (web UI)
 
 All verification and teardown commands run on the **host machine**:
 
@@ -62,6 +66,7 @@ docker compose down
 npm run start:dev                        # Dev server with hot-reload
 npm run build                            # Compile to dist/
 npm run start:prod                       # Run compiled build
+npm run start:worker                     # Run the processing worker (this is what the video-worker container runs)
 
 npm test                                 # Unit tests
 npm run test:watch                       # Unit tests in watch mode
@@ -225,6 +230,77 @@ NestJS with standard module structure. Source lives in `src/`, compiled output i
 
 - Each domain feature gets its own module (e.g., `UsersModule`, `VideosModule`) registered in `AppModule`
 - Controllers handle HTTP routing; Services hold business logic; both are scoped to their module
+
+## Videos Capability (Fase 03)
+
+Upload (presigned S3 multipart, up to 10 GB), automatic processing and delivery live in
+`src/videos/` plus a separate worker root in `src/worker/`. This phase delivers upload,
+processing and playback plumbing only — video editing, public/unlisted visibility and the
+viewer page belong to Fases 04 and 05 and do not exist here.
+
+### Module layout (`src/videos/`)
+
+- `videos.module.ts` — the feature module: registers the `Video` repository
+  (`TypeOrmModule.forFeature([Video])`), imports `ChannelsModule` (channel ownership) and the
+  BullMQ queue (`BullModule.registerQueue({ name: VIDEO_QUEUE_NAME })`); declares
+  `VideosController` and exports `StorageService`.
+- `videos.controller.ts` — the HTTP surface (endpoints below).
+- `videos.service.ts` — the lifecycle logic: draft creation, part signing, upload
+  completion/abort, streaming, download and thumbnail presigning. It calls `StorageService` for
+  object operations and `VideosQueueService` **only after** the draft is committed.
+- `videos-queue.service.ts` — the producer: enqueues the `process-video` job (name from
+  `PROCESS_VIDEO_JOB_NAME`) with the retry/retention options from `videos.constants.ts`.
+- `videos.constants.ts` — the queue name (resolved once from `queue.config.ts`), the job name,
+  the retry/retention policy and the short media-presign expiry (`MEDIA_PRESIGN_EXPIRATION_SECONDS`).
+- `dto/` — `create-video.dto.ts`, `sign-parts.dto.ts`, `complete-upload.dto.ts` (inferred into the
+  OpenAPI document by the Swagger CLI plugin).
+- `entities/video.entity.ts` — the `videos` table: `public_id` (cuid2), `status`, `storage_key`,
+  `multipart_upload_id`, `upload_part_size`, `size_bytes`, `duration_seconds`, metadata columns and
+  `thumbnail_key`.
+- `storage/storage.service.ts` + `storage/storage.keys.ts` — the S3 multipart adapter
+  (create / presign parts / complete / abort / list parts, range read, presigned download and
+  thumbnail) and the object key scheme.
+- `processing/` — `video-processing.processor.ts` (the `@Processor`), `metadata-extractor.ts`
+  (ffprobe) and `thumbnail-generator.ts` (ffmpeg). These run in the worker root, never in the API.
+
+### The worker root (`src/worker/`)
+
+- `main.ts` — boots a NestJS **application context** (no HTTP listener) via `WorkerModule` and
+  installs the SIGTERM shutdown hooks.
+- `worker.module.ts` — the second NestJS root: the same config namespaces/validation, the same
+  Postgres wiring, the same BullMQ root and the same `VideosModule`, plus the processing providers
+  the API does not own (`MetadataExtractor`, `ThumbnailGenerator`, `VideoProcessingProcessor`).
+
+The split (TD-01 / TD-03): the **API** creates the draft row and, after committing it, publishes the
+`process-video` job; the **worker** is the only consumer, so CPU-bound FFmpeg work never competes with
+request handling. Both read the same `video-processing` queue and write the same `videos` table.
+
+### Endpoints
+
+All under `/videos`; protected routes carry `access-token` (global `JwtAuthGuard`) and `ParseUUIDPipe`
+on `:id`. `stream` and `thumbnail` are `@OptionalAuth()` — readable anonymously for a `ready` video,
+with a presenting token still verified.
+
+| Method | Path | Status | Auth |
+|--------|------|--------|------|
+| POST   | `/videos` | 201 | protected |
+| POST   | `/videos/:id/upload/parts` | 200 | protected |
+| POST   | `/videos/:id/upload/complete` | 202 | protected |
+| DELETE | `/videos/:id/upload` | 204 | protected |
+| GET    | `/videos/:id` | 200 | protected |
+| GET    | `/videos/:id/stream` | 200 / 206 | optional |
+| GET    | `/videos/:id/download` | 302 | protected |
+| GET    | `/videos/:id/thumbnail` | 302 | optional |
+
+### Status lifecycle (TD-09)
+
+`draft` → `processing` → `ready` | `error`. The upload handshake leaves the row `draft`; the worker
+moves it to `processing` and then to `ready` (metadata and thumbnail written) or `error` (a redacted
+message persisted under bounded retries). A re-delivered job redoes only its own artifacts — no
+transition ever leaves `ready` or `error`.
+
+Run the worker with `npm run start:worker` (`ts-node` over `src/worker/main.ts`); the `video-worker`
+Compose container runs exactly that command. No HTTP server is created for the worker root.
 
 ## Code Conventions
 

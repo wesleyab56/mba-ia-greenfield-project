@@ -335,7 +335,7 @@ _(empty — infrastructure only; exercised for real by the storage and queue int
 
 **Technical actions:**
 
-- Rebuild the project so the `@nestjs/swagger` CLI plugin regenerates `src/metadata.ts` with the new DTOs, and confirm the file is updated rather than left stale
+- Rebuild the project and confirm the new DTOs reach the exported document. Note (verified during implementation): `src/metadata.ts` is a **deliberate stub** in this project and the build does not rewrite it — the `@nestjs/swagger` plugin runs through its tsc AST transformer and injects `_OPENAPI_METADATA_FACTORY` into the compiled DTO classes instead of emitting a separate file. The check is therefore that the exported document carries the new schemas, not that a file changed
 - Run `npm run openapi:export` inside the container to rewrite `nestjs-project/openapi.json` from the live document
 - Run the repo-root `scripts/sync-openapi.sh` on the host so `next-frontend/openapi.json` matches, keeping the frontend's freshness check satisfiable
 - Extend `src/openapi-export.integration-spec.ts` with assertions over the new `/videos` operations so the artifact cannot silently regress in a later phase
@@ -350,7 +350,7 @@ _(empty — infrastructure only; exercised for real by the storage and queue int
 
 **Acceptance criteria:**
 
-- `src/metadata.ts` reflects the phase's DTOs — no new controller is missing from the generated metadata
+- The exported document carries the phase's DTO schemas (`CreateVideoDto`, `SignPartsDto`, `CompleteUploadDto`) and no new operation is missing from it — the metadata travels with the compiled DTO classes, not through `src/metadata.ts`
 - `nestjs-project/openapi.json` contains all five-plus video operations with summaries, tags and documented error responses
 - `next-frontend/openapi.json` is byte-identical to the backend artifact after the sync script runs
 - The export integration suite fails if a videos operation loses its summary or its security requirement, so drift is caught by the suite rather than by the frontend pipeline
