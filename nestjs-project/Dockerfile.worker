@@ -1,0 +1,17 @@
+FROM node:25.6.0-slim
+
+# ffmpeg (with ffprobe) is the worker's core tool: ffprobe reads the video's
+# metadata and ffmpeg extracts the thumbnail frame (TD-04 / TD-05). Debian's
+# `node:25.6.0-slim` is bookworm/glibc, so the distro package is the right one, and
+# it keeps the worker on the API's base image. Measured cost: the base image grows by
+# ~603 MB (the binary is ~2 MB; the rest is its shared-library packages), paid once in
+# a container whose whole job is CPU-bound media work.
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ffmpeg \
+ && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /home/node/app
+
+USER node
+
+CMD [ "npm", "run", "start:worker" ]

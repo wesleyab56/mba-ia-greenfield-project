@@ -12,19 +12,42 @@ This is a monorepo with two main areas:
 
 - `nestjs-project/` — Backend API (NestJS 11, TypeScript, Express). Contains modules for users, channels, videos, comments, etc.
 - `docs/` — Project documentation, architecture diagrams, and planning.
-- `nextjs-project/` (Next.js) — not yet initialized
+- `next-frontend/` (Next.js) — not yet initialized
 
 ## Architecture (C4 Container Diagram)
 
-See `docs/diagrams/software-arch.mermaid` for the full diagram. Key containers:
+See `docs/diagrams/software-arch.mermaid` for the full diagram. Key containers (matching `nestjs-project/compose.yaml`):
 
 - **Frontend** (Next.js) → calls API via REST, streams from Object Storage
-- **API** (Nest.js) → business rules, auth, reads/writes DB, uploads to storage, publishes jobs to queue, sends emails
-- **Video Worker** (FFmpeg) → consumes jobs from queue, processes videos, updates DB and storage
-- **Database** (PostgreSQL) → users, channels, videos, comments, likes
-- **Object Storage** (S3/MinIO) → video files and thumbnails
-- **Message Queue** (TBD) → video processing job queue
-- **Email Service** (SMTP) → account confirmation and password recovery
+- **API** (`nestjs-api`, NestJS 11) → business rules, auth, reads/writes DB, uploads to storage, publishes jobs to the queue, sends emails
+- **Video Worker** (`video-worker`, FFmpeg) → consumes jobs from the queue, processes videos, updates DB and storage
+- **Database** (`db`, PostgreSQL 17) → users, channels, videos, comments, likes
+- **Object Storage** (`storage`, RustFS — S3-compatible) → video files and thumbnails
+- **Message Queue** (`redis` + BullMQ) → video processing job queue
+- **Email Service** (`mailpit` / SMTP) → account confirmation and password recovery
+
+## Videos Capability (Fase 03)
+
+The `videos` module in `nestjs-project/src/videos/` owns upload, processing and delivery of video
+files; a second NestJS root in `nestjs-project/src/worker/` runs the processing worker. Status
+lifecycle (TD-09): `draft` → `processing` → `ready` | `error` — the upload handshake leaves the row
+`draft`, and the worker moves it to `processing` and then to `ready` (metadata + thumbnail) or
+`error`. The **API** publishes the `process-video` job (BullMQ on Redis) after committing the draft;
+the **worker** is the only consumer.
+
+Endpoints (all under `/videos`):
+
+- `POST /videos` (201) — pre-register a draft and open a presigned multipart upload
+- `POST /videos/:id/upload/parts` (200) — presign part URLs
+- `POST /videos/:id/upload/complete` (202) — complete the multipart upload (status stays `draft`)
+- `DELETE /videos/:id/upload` (204) — abort the upload
+- `GET /videos/:id` (200) — the owner's view; the processing-polling surface
+- `GET /videos/:id/stream` (200 / 206) — range-proxied playback, anonymous for a `ready` video
+- `GET /videos/:id/download` (302) — redirect to a presigned attachment URL (owner, `ready`)
+- `GET /videos/:id/thumbnail` (302) — redirect to the thumbnail object (`ready`)
+
+Video editing, public/unlisted visibility and the viewer page are **not** part of this capability —
+they are delivered in Fases 04 and 05.
 
 ## Docker Networking
 
@@ -39,11 +62,22 @@ This applies to all environment variables, configuration files, and code that re
 
 ## Working Principles
 
-- **Single Responsibility:** each module, service, and function should have a clear, focused responsibility.
+- **Single Responsibility:** each module, service, and function should have a clear, focused responsibility. Re-evaluate adherence at every step — when a module starts owning logic or entities that are not its own (e.g., a service creating an entity from another domain), extract it immediately into the proper module instead of deferring to a later corrective task.
 - **Type Safety:** Strict TypeScript usage across all layers.
 - **Testing:** Strong emphasis on pyramid testing at all levels to ensure reliability and maintainability.
 - **Code Quality:** Use ESLint and Prettier for consistent code style. Code reviews should focus on readability, maintainability, and adherence to best practices.
 - **Documentation:** Comprehensive docs for architecture, setup, and troubleshooting in `docs/`.
+
+## Definition of Done (Technical)
+
+A change is only considered complete when **all** of the following pass:
+
+1. The relevant test suite passes (unit + integration + e2e affected by the change).
+2. The full test suite passes before finishing the task.
+3. TypeScript compiles cleanly: `npx tsc --noEmit` exits with code 0. Compilation errors must never be left as debt for future tasks.
+4. Lint passes: `npm run lint`.
+
+If any of these fails, the task is not done — fix the underlying issue before declaring completion.
 
 
 ## Git Conventions
