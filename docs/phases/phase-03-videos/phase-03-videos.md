@@ -438,7 +438,7 @@ _(empty — documentation only; the acceptance criteria are coherence with the c
 - 401: when the access token is missing or invalid
 - 413 VIDEO_TOO_LARGE: when `size_bytes` exceeds the configured maximum
 - 415 UNSUPPORTED_MEDIA_TYPE: when `content_type` is outside the configured allowlist
-- 404 VIDEO_NOT_FOUND: when the caller has no channel to own the video
+- 404 CHANNEL_NOT_FOUND: when the caller has no channel to own the video
 - 400 validation error: when the request body fails schema validation
 
 ---
@@ -602,6 +602,7 @@ The `error` field carries the domain error code. For validation errors, `error` 
 |------|------|---------|---------|
 | VIDEO_TOO_LARGE | 413 | Video exceeds the maximum allowed size | POST /videos where `size_bytes` exceeds `VIDEO_MAX_SIZE_BYTES` |
 | UNSUPPORTED_MEDIA_TYPE | 415 | Unsupported media type | POST /videos where `content_type` is outside `VIDEO_ALLOWED_CONTENT_TYPES` |
+| CHANNEL_NOT_FOUND | 404 | Channel not found | A video endpoint called by a user who has no channel to own the video (every user gets one at registration, so this is an edge case) |
 | VIDEO_NOT_FOUND | 404 | Video not found | Any video endpoint with an unknown id, a video owned by another channel, or — for anonymous callers on stream/thumbnail — a video that is not `ready` |
 | VIDEO_UPLOAD_STATE_CONFLICT | 409 | Upload is no longer in progress | A handshake step called on a video whose status is not `draft` |
 | VIDEO_UPLOAD_INCOMPLETE | 409 | Upload is incomplete | POST /videos/:id/upload/complete where the submitted parts do not match what the storage holds |

@@ -26,6 +26,9 @@ export function createTestDataSource(
 }
 
 export async function cleanAllTables(dataSource: DataSource): Promise<void> {
+  // `videos` holds a FK to `channels`, so it must be cleared first — a leftover
+  // row otherwise makes the `DELETE FROM "channels"` below violate the FK.
+  await dataSource.query('DELETE FROM "videos"');
   await dataSource.query('DELETE FROM "refresh_tokens"');
   await dataSource.query('DELETE FROM "verification_tokens"');
   await dataSource.query('DELETE FROM "channels"');

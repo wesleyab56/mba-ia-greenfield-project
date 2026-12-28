@@ -1,7 +1,7 @@
 # phase-03-videos — Progress
 
 **Status:** in_progress
-**SIs:** 3/12 completed
+**SIs:** 4/12 completed
 
 ### SI-03.1 — Test-Harness Corrections for the Definition of Done
 - **Status:** completed
@@ -82,9 +82,45 @@
     projeto. O container estar `running` é o que o critério pede.
 
 ### SI-03.4 — Video Entity, Migration and Channel Ownership Lookup
-- **Status:** pending
-- **Tests:** —
-- **Observations:** —
+- **Status:** completed
+- **Tests:** 14/14 nos três arquivos do SI (`video.entity.integration-spec.ts`,
+  `channels.service.integration-spec.ts` estendido, `videos.module.spec.ts`). Suíte completa:
+  26 suítes, 165 testes. e2e: 3 suítes, 52 testes. `npx tsc --noEmit` exit 0.
+  `npm run lint` exit 0 (0 erros; 40 warnings pré-existentes).
+- **Observations:**
+  - Migration gerada pela CLI e verificada nos dois estados exigidos: em banco **já migrado**
+    (run → revert → run, conferindo no psql que a tabela, o enum, a FK e os dois índices
+    aparecem e somem) e em banco **novo** (as três migrations aplicam limpas). Deixada aplicada.
+  - `src/database/migrations.integration-spec.ts` **teve de mudar** e isso não estava na lista
+    de ações do SI: uma terceira migration quebra as expectativas dele (`toHaveLength(2)`, quatro
+    tabelas) e, pior, ele derrubava só quatro tabelas — `videos` sobrevivia a um CASCADE de
+    `channels` enquanto a linha de `migrations` sumia, o que faria o próximo `migration:run`
+    estourar com `type "videos_status_enum" already exists`. O spec agora inclui `videos` nas
+    tabelas gerenciadas, `videos_status_enum` nos tipos, e a `CreateVideos` no array de
+    migrations.
+  - O `beforeAll` desse spec precisou trocar os `DROP TABLE` concorrentes por **um único**
+    `DROP TABLE IF EXISTS` com a lista: com a FK de `videos` para `channels`, derrubar as duas
+    em paralelo trava em lock compartilhado (`QueryFailedError: deadlock detected`). É a regra
+    "Migration Tests Must Restore DB State" do `typeorm-migrations.md` aplicada à tabela nova.
+  - `cleanAllTables` (helper compartilhado em `src/test/create-test-data-source.ts`) ganhou
+    `DELETE FROM "videos"` **como primeira** operação. Sem isso, uma linha de vídeo
+    remanescente faz o `DELETE FROM "channels"` violar a FK e quebra suítes de outras fases —
+    inclusive a e2e, que usa o mesmo helper. É a fatia de banco do gap DG-3; a parte de fila e
+    storage fica no SI-03.10.
+  - Erro de domínio novo: `ChannelsService.findByUserId` lança `ChannelNotFoundException`
+    (`CHANNEL_NOT_FOUND`, 404). O plano previa `VIDEO_NOT_FOUND` nesse caso, e o código novo é
+    semanticamente melhor (é o domínio de canais falando). Em vez de criar uma camada de
+    tradução, o **plano foi alinhado**: `CHANNEL_NOT_FOUND` entrou no Error Catalog e o contrato
+    de `POST /videos` passou a citá-lo. O SI-03.6 usa esse código.
+  - A relação `Video → Channel` foi declarada em um lado só, como o plano especifica
+    (`Video → Channel (many-to-one, owning side via channel_id)`) e como já faz o
+    `RefreshToken → User` herdado. Não foi adicionado `@OneToMany` inverso em `Channel`: isso
+    criaria um import de `Channel` para a entity do módulo de vídeos, contrariando a
+    separação de módulos. Registrado aqui porque a rule `nestjs-entities.md` fala em definir os
+    dois lados — o plano e o limite de módulo prevaleceram, consciente.
+  - `size_bytes` (bigint) e `duration_seconds` (numeric) voltam como **string** pelo driver do
+    Postgres; a entity usa um transformer de coluna para expor `number` em TypeScript, com
+    asserção dedicada no spec da entity.
 
 ### SI-03.5 — Object Storage Adapter
 - **Status:** pending
