@@ -1,7 +1,7 @@
 # phase-03-videos — Progress
 
 **Status:** in_progress
-**SIs:** 2/12 completed
+**SIs:** 3/12 completed
 
 ### SI-03.1 — Test-Harness Corrections for the Definition of Done
 - **Status:** completed
@@ -56,9 +56,30 @@
     `"STORAGE_ACCESS_KEY" is not allowed to be empty` — o critério negativo do SI.
 
 ### SI-03.3 — Docker Compose Infrastructure: Object Storage and Queue
-- **Status:** pending
-- **Tests:** —
-- **Observations:** —
+- **Status:** completed
+- **Tests:** nenhum teste próprio (o SI é infraestrutura, e o plano já registra isso).
+  Verificado pelos critérios do SI e depois exercitado de verdade pelas suítes de integração
+  de storage, fila e isolamento (SI-03.5, SI-03.7 e SI-03.10). Gates após a mudança:
+  `npx tsc --noEmit` exit 0; `npm run lint` exit 0; suíte completa e e2e verdes.
+- **Observations:**
+  - `storage` roda `rustfs/rustfs:latest`, o substituto do MinIO validado no spike (TD-10).
+    O bucket é criado pelo entrypoint a partir de `nestjs-project/docker/rustfs/`,
+    versionado no repositório — **sem container de init e sem passo manual**.
+  - O bind de bootstrap precisa vir de um caminho do repositório. Montar de `/tmp` falha
+    neste host: `/tmp` não é caminho compartilhado e aparece vazio dentro do container, o que
+    faz o entrypoint sair com código 1.
+  - `redis` fixa `--maxmemory-policy noeviction` no comando. Sem isso o Redis pode descartar
+    chaves de job silenciosamente — requisito do BullMQ, não preferência estética.
+  - A porta 6379 **não** é publicada: nada fora da rede do Compose precisa dela, e publicá-la
+    colidiria com um `redis-server` nativo desta máquina, que já escuta em 127.0.0.1:6379.
+    O 9000/9001 do storage é publicada apenas por conveniência do console.
+  - Verificação independente (minha, não do agente): `ListBucketsCommand` de dentro do
+    container da API retorna `streamtube`; `CONFIG GET maxmemory-policy` retorna `noeviction`;
+    `docker compose config` sai 0; os cinco serviços ficam `running` com os healthchecks
+    `healthy`. O container de outro projeto que ocupa a 5432 não foi tocado.
+  - O servidor HTTP da API não fica de pé por padrão (`Dockerfile.dev` mantém o container vivo
+    com `tail -f /dev/null`); subir a aplicação é comando manual, conforme a convenção do
+    projeto. O container estar `running` é o que o critério pede.
 
 ### SI-03.4 — Video Entity, Migration and Channel Ownership Lookup
 - **Status:** pending
