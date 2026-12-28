@@ -1,26 +1,22 @@
 import { ConfigModule } from '@nestjs/config';
-import type { ConfigType } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import type { TestingModule } from '@nestjs/testing';
-import {
-  DeleteObjectCommand,
-  ListObjectsV2Command,
-  S3Client,
-} from '@aws-sdk/client-s3';
 import type { Readable } from 'node:stream';
 import storageConfig from '../../config/storage.config';
 import { StorageObjectNotFoundException } from '../../common/exceptions/domain.exception';
 import {
-  originalStorageKey,
-  suiteStoragePrefix,
-  testPublicId,
-} from './storage.keys';
+  cleanupSuiteObjects,
+  closeStorageIsolation,
+  ensureBucket,
+  suitePrefix,
+} from '../../test/storage-isolation';
+import { originalStorageKey, testPublicId } from './storage.keys';
 import { StorageService } from './storage.service';
 
 // Exercises the real object storage brought up by Compose, through the same S3
 // client the API uses. Fixtures live under the suite's own key prefix and are
-// deleted in `afterAll`, so a repeated run starts clean (the shared isolation
-// helper lands in SI-03.10, which adopts `suiteStoragePrefix`).
+// deleted in `afterAll` through the shared storage-isolation helper (SI-03.10),
+// which owns the one raw S3 client every storage suite uses.
 const SUITE = 'storage-adapter';
 
 // S3's minimum part size for a non-final part is 5 MiB. The local store is laxer
@@ -33,10 +29,6 @@ const TOTAL_SIZE = PART_SIZE * TOTAL_PARTS;
 describe('StorageService (integration)', () => {
   let module: TestingModule;
   let service: StorageService;
-  // A plain client, built from the same config, used only to clean the suite's
-  // fixtures by prefix — the adapter exposes no delete, deliberately.
-  let cleanupClient: S3Client;
-  let config: ConfigType<typeof storageConfig>;
 
   let body: Buffer;
   let mainKey: string;
@@ -82,24 +74,13 @@ describe('StorageService (integration)', () => {
       providers: [StorageService],
     }).compile();
 
-    config = module.get<ConfigType<typeof storageConfig>>(storageConfig.KEY);
     service = module.get(StorageService);
 
-    cleanupClient = new S3Client({
-      endpoint: config.endpoint,
-      region: config.region,
-      credentials: {
-        accessKeyId: config.accessKey,
-        secretAccessKey: config.secretKey,
-      },
-      forcePathStyle: config.forcePathStyle,
-      requestChecksumCalculation: 'WHEN_REQUIRED',
-      responseChecksumValidation: 'WHEN_REQUIRED',
-    });
-
     // Idempotent bucket bootstrap is proven here: the store already created the
-    // bucket at boot, yet `onModuleInit` still resolves cleanly.
+    // bucket at boot, yet both the adapter's `onModuleInit` and the isolation
+    // helper's `ensureBucket` still resolve cleanly.
     await service.onModuleInit();
+    await ensureBucket();
 
     body = makeBody(TOTAL_SIZE);
     mainKey = originalStorageKey(testPublicId(SUITE, 'main'));
@@ -120,26 +101,11 @@ describe('StorageService (integration)', () => {
         }
       }
 
-      // Delete the suite's fixtures by its own prefix.
-      const listed = await cleanupClient
-        .send(
-          new ListObjectsV2Command({
-            Bucket: config.bucket,
-            Prefix: suiteStoragePrefix(SUITE),
-          }),
-        )
-        .catch(() => ({ Contents: [] as { Key?: string }[] }));
-
-      for (const object of listed.Contents ?? []) {
-        if (object.Key) {
-          await cleanupClient.send(
-            new DeleteObjectCommand({ Bucket: config.bucket, Key: object.Key }),
-          );
-        }
-      }
+      // Delete the suite's fixtures — only under its own prefix.
+      await cleanupSuiteObjects(suitePrefix(SUITE));
     }
 
-    cleanupClient?.destroy();
+    closeStorageIsolation();
     await module?.close();
   });
 

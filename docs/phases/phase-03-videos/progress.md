@@ -1,7 +1,7 @@
 # phase-03-videos — Progress
 
 **Status:** in_progress
-**SIs:** 9/12 completed
+**SIs:** 10/12 completed
 
 ### SI-03.1 — Test-Harness Corrections for the Definition of Done
 - **Status:** completed
@@ -321,9 +321,84 @@
     certa. Precisa ser decidido com evidência.
 
 ### SI-03.10 — Suite Isolation for the Shared Queue and Storage State
-- **Status:** pending
-- **Tests:** —
-- **Observations:** —
+- **Status:** completed
+- **Tests:** 5/5 nos dois specs novos (`src/test/queue-isolation.integration-spec.ts` 3 e
+  `src/test/storage-isolation.integration-spec.ts` 2, contra Redis e storage reais).
+  Suíte completa: 39 suítes, 223 testes — **passando duas vezes seguidas com o container
+  `video-worker` NO AR**. e2e: 5 suítes, 81 testes. `npx tsc --noEmit` exit 0.
+  `npm run lint` exit 0 (0 erros; 40 warnings pré-existentes).
+- **Observations:**
+  - **O "antes", reproduzido com o worker vivo:** a suíte de integração do produtor (SI-03.7)
+    falhava com 2 testes (`expect(getJobs(['waiting'])).toHaveLength(1)` recebendo `[]`);
+    suíte completa: 1 suíte falha, 216/218. Depois, 39/39 suítes e 223/223 testes, duas
+    execuções consecutivas verdes — é o critério de aceite e o fluxo exato do avaliador
+    (`docker compose up -d` && `npm test`).
+  - **Mecanismo:** uma fila de teste `video-processing-spec` (derivada do nome de produção,
+    `VIDEO_QUEUE_NAME + '-spec'`) que **nenhum worker consome**. Asserção sobre fila só
+    acontece nela; a suíte que exercita o *serviço* mantém o comportamento de produção
+    ligando o token da fila de produção a uma `Queue` crua da fila de teste
+    (`overrideProvider(getQueueToken(VIDEO_QUEUE_NAME)).useValue(testQueue.queue)`). O
+    serviço continua exercitado de verdade (mesmo nome de job, payload e opções), mas nada
+    que ele enfileira é drenado por um consumidor vivo. A receita e o porquê ficaram
+    documentados no cabeçalho de `src/test/queue-isolation.ts` e na seção de testes do
+    `nestjs-project/CLAUDE.md`.
+  - **Refinamento num segundo passo, por um risco que o agente levantou:** a suíte do worker
+    publicava na fila de **produção**, então o worker do container podia pegar o job no lugar do
+    worker in-process — passar duas vezes não é determinismo. Agora ela usa a fila de teste e um
+    **subclasse** do processor com `@Processor(VIDEO_TEST_QUEUE_NAME)`: o nome da fila é fixado na
+    definição da classe, então subclasse é o único jeito de mover um worker sem duplicar a lógica,
+    e a lógica sob teste fica intacta.
+  - **Prova de determinismo, não de sorte:** um job colocado à mão na fila de teste ficou
+    `waiting` durante **8 segundos** com o worker do container no ar, provando que ele não alcança
+    essa fila; e **três** execuções completas seguidas passaram (39 suítes, 223 testes), cada uma
+    registrando o estado intermediário `processing` da linha — que só é observável enquanto o
+    consumidor da própria suíte segura o job. A cadeia fecha: o worker do container provadamente
+    não consome a fila de teste, a suíte enfileira nela, e as asserções exigem um consumidor.
+  - Risco registrado, não escondido: os três testes da suíte do worker são ordenados e
+    compartilham estado de propósito (o teste 2 reusa o vídeo pronto do teste 1). É determinístico
+    sob execução sequencial dentro do arquivo e a suíte já exige `--runInBand`, mas significa que
+    ela não pode ser dividida ou reordenada.
+  - Efeito colateral verificado: a suíte de integração do **serviço** enfileirava job de
+    produção que o worker vivo podia processar e **mutar a linha** no meio da asserção (o
+    risco que o SI-03.9 levantou). Com o override, a linha fica `draft` de forma
+    determinística — a suíte não depende mais de o worker estar parado.
+  - **Desvio consciente da lista literal do plano:** o plano nomeia funções livres
+    (`createTestQueue()`, `enqueueTestJob(payload, jobId?)`, `drainTestQueue()`,
+    `obliterateTestQueue()`), mas o carimbo do namespace do suite exige um ponto de ligação
+    por suíte. O helper entrega `createTestQueue(suite)` devolvendo um handle cujos métodos
+    têm exatamente esses nomes (mais `jobId()`), e mantém `drainProductionQueue()` como
+    função livre. Registrado para quem for estender o mecanismo nas fases seguintes.
+  - **Export extra necessário:** `cleanupObjects(keys)` foi acrescentado ao helper de storage
+    (além de `cleanupSuiteObjects(prefix)` e `ensureBucket()`). A suíte de integração do
+    serviço gera o `public_id` por conta própria (cuid2), então seus objetos vivem em
+    `videos/<cuid>/...` e **não** caem sob um prefixo de suíte; ela apaga por chave rastreada
+    — mas pelo client único do helper, em vez de construir um segundo.
+  - Sem helper oficial de teste no BullMQ (confirmado no `library-refs.md`): os handles crus
+    `Queue`/`QueueEvents` são fechados em `afterAll`, e o client S3 do helper é destruído
+    (`closeStorageIsolation()`) — objeto aberto impede o Jest de encerrar.
+  - Fila e bucket conferidos após as execuções dentro do Redis e do storage: nenhum job de
+    teste remanescente (`bull:video-processing-spec` zerado em todos os estados) e nenhum
+    objeto de fixture deixado.
+  - **O risco residual foi eliminado, não registrado.** A suíte do worker/processamento
+    publicava na fila de **produção** e o worker do container podia consumir o job em vez do
+    worker in-process (o gate que torna o estado intermediário observável só existe
+    in-process), o que tornava "quem chega primeiro" parte do resultado. Agora ela entrega o
+    job na **fila de teste** e hospeda o **seu próprio** consumidor: `@Processor` fixa o nome
+    na definição da classe, então a receita é uma subclasse decorada com
+    `VIDEO_TEST_QUEUE_NAME` (`SuiteVideoProcessingProcessor extends VideoProcessingProcessor`)
+    provada **sozinha** — prover a classe pai (decorada com a fila de produção) faria a suíte
+    hospedar de novo um worker de produção. O `BullExplorer` cria um `Worker` por metadata
+    `@Processor` entre os providers, então são exatamente os processors providos que a suíte
+    hospeda; o worker do container segue como único consumidor da fila de produção e os dois
+    não se cruzam.
+  - **Prova de que o container não consome a fila de teste (não é suposição):** com o
+    `video-worker` no ar, um job colocado à mão em `video-processing-spec` permaneceu
+    `waiting` por 8 segundos — `TEST-QUEUE states over 8s: waiting,waiting,...` (8/8). Logo o
+    job da suíte só pode ser pego pelo worker in-process dela.
+  - **Determinismo provado em três execuções completas consecutivas** com o worker vivo: as
+    três verdes (39/39 suítes, 223/223 testes, exit 0) e, em cada uma, o estado `processing`
+    foi observado no gate e a linha de erro foi observada — o consumidor in-process venceu o
+    job nas três, sem depender de ordem de descoberta nem de sorte.
 
 ### SI-03.11 — OpenAPI Artifact Regeneration and Mirroring
 - **Status:** pending

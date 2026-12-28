@@ -1,15 +1,11 @@
-import { BullModule } from '@nestjs/bullmq';
+import { BullModule, Processor } from '@nestjs/bullmq';
 import { ConfigModule } from '@nestjs/config';
 import type { ConfigType } from '@nestjs/config';
 import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import type { TestingModule } from '@nestjs/testing';
-import {
-  DeleteObjectCommand,
-  ListObjectsV2Command,
-  S3Client,
-} from '@aws-sdk/client-s3';
-import { Queue, QueueEvents } from 'bullmq';
+import { QueueEvents } from 'bullmq';
+import type { Queue } from 'bullmq';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -23,6 +19,18 @@ import {
   cleanAllTables,
   createTestDataSource,
 } from '../../test/create-test-data-source';
+import {
+  createTestQueue,
+  drainProductionQueue,
+  testQueueConnection,
+  VIDEO_TEST_QUEUE_NAME,
+  type SuiteTestQueue,
+} from '../../test/queue-isolation';
+import {
+  cleanupSuiteObjects,
+  closeStorageIsolation,
+  suitePrefix,
+} from '../../test/storage-isolation';
 import { MetadataExtractor } from './metadata-extractor';
 import { ThumbnailGenerator } from './thumbnail-generator';
 import { VideoProcessingProcessor } from './video-processing.processor';
@@ -30,7 +38,6 @@ import { User } from '../../users/entities/user.entity';
 import { Video, VideoStatus } from '../entities/video.entity';
 import {
   originalStorageKey,
-  suiteStoragePrefix,
   testPublicId,
   thumbnailStorageKey,
 } from '../storage/storage.keys';
@@ -38,19 +45,21 @@ import { StorageService } from '../storage/storage.service';
 import { VideosModule } from '../videos.module';
 import type { ProcessVideoPayload } from '../videos-queue.service';
 import {
-  PROCESS_VIDEO_JOB_NAME,
   PROCESSING_JOB_BACKOFF,
   PROCESSING_JOBS_KEPT_ON_COMPLETE,
   PROCESSING_JOBS_KEPT_ON_FAIL,
-  VIDEO_QUEUE_NAME,
 } from '../videos.constants';
 
 // Integration: the real database, the real object storage and the real Redis brought
-// up by Compose. A job is submitted to the real queue and consumed by the real worker
-// the module wires; nothing here is mocked. The suite's fixtures live under its own
-// storage prefix and are deleted in `afterAll`, along with the queue and the rows.
-// The `public_id` column is `varchar(24)` (matching the cuid2 ids the API generates),
-// so the suite's short name keeps `test-vproc-*` fixtures inside that bound.
+// up by Compose. A job is submitted to the **test** queue and consumed by the real
+// worker the suite itself wires (see `SuiteVideoProcessingProcessor`) — nothing here
+// is mocked, and the `video-worker` container, which consumes only the production
+// queue, never touches this suite's job. That is what makes observing the intermediate
+// `processing` state deterministic instead of a race between two consumers.
+// The suite's fixtures live under its own storage prefix and are deleted in `afterAll`,
+// along with the queue and the rows. The `public_id` column is `varchar(24)` (matching
+// the cuid2 ids the API generates), so the suite's short name keeps `test-vproc-*`
+// fixtures inside that bound.
 const SUITE = 'vproc';
 const ALL_ENTITIES = [User, Channel, Video];
 
@@ -58,15 +67,25 @@ const ALL_ENTITIES = [User, Channel, Video];
 // file renamed to `.mp4` fails here; the raw stderr and its path never reach the row.
 const EXPECTED_FAILURE_MESSAGE = 'Video metadata could not be extracted';
 
-function redisConnection() {
-  return {
-    host: process.env.REDIS_HOST ?? 'redis',
-    port: Number(process.env.REDIS_PORT ?? 6379),
-    ...(process.env.REDIS_PASSWORD
-      ? { password: process.env.REDIS_PASSWORD }
-      : {}),
-  };
-}
+/**
+ * The suite's own consumer, bound to the **test** queue.
+ *
+ * This suite needs a real worker — it drives `draft → processing → ready` with actual
+ * ffmpeg — but it must be *this suite's* worker, not the `video-worker` container's.
+ * `@Processor` bakes the queue name at class-definition time, so the way to move a
+ * worker off the production queue is to declare a subclass carrying the test queue's
+ * name: `process()` and every injected dependency are inherited from
+ * `VideoProcessingProcessor`, so the class under test is unchanged, but `BullExplorer`
+ * builds this suite's `Worker` against `VIDEO_TEST_QUEUE_NAME`.
+ *
+ * The recipe is the pair: decorate the subclass with the test queue **and provide only
+ * the subclass** (never `VideoProcessingProcessor`, whose `@Processor(VIDEO_QUEUE_NAME)`
+ * metadata would make the suite host a production worker again — the exact race this
+ * removes). The container's worker stays the only consumer of the production queue, so
+ * the two never cross and "which worker takes the job" is not a question.
+ */
+@Processor(VIDEO_TEST_QUEUE_NAME)
+class SuiteVideoProcessingProcessor extends VideoProcessingProcessor {}
 
 describe('VideoProcessingProcessor (integration)', () => {
   let module: TestingModule;
@@ -75,14 +94,12 @@ describe('VideoProcessingProcessor (integration)', () => {
   let repository: Repository<Video>;
   let storage: StorageService;
   let config: ConfigType<typeof videosConfig>;
-  let storageConfiguration: ConfigType<typeof storageConfig>;
 
-  // Raw handles over the real queue: the test publishes jobs here and watches them,
-  // while the worker instantiated by the module consumes them.
+  // The suite's queue handle: the job goes on the test queue, whose only consumer is
+  // the in-process worker above. `queue` is the raw handle used to inspect a job.
+  let testQueue: SuiteTestQueue;
   let queue: Queue;
   let events: QueueEvents;
-  // A plain client, built from the same config, used only to clean the suite's objects.
-  let cleanupClient: S3Client;
 
   let channelId: string;
   let workDir: string;
@@ -136,6 +153,8 @@ describe('VideoProcessingProcessor (integration)', () => {
   }
 
   beforeAll(async () => {
+    testQueue = createTestQueue(SUITE);
+
     module = await Test.createTestingModule({
       imports: [
         ConfigModule.forRoot({
@@ -143,22 +162,26 @@ describe('VideoProcessingProcessor (integration)', () => {
           load: [storageConfig, videosConfig],
         }),
         TypeOrmModule.forRoot(createTestDataSource(ALL_ENTITIES).options),
-        BullModule.forRoot({ connection: redisConnection() }),
-        // The real worker module graph: the routed processor is provided here, so the
-        // Bull explorer wires a real Worker against the queue VideosModule registers.
+        BullModule.forRoot({ connection: testQueueConnection() }),
+        // The worker's queue, under the test name: the suite's consumer attaches here
+        // and nowhere else (see `SuiteVideoProcessingProcessor`).
+        BullModule.registerQueue({ name: VIDEO_TEST_QUEUE_NAME }),
+        // The rest of the worker module graph the processor depends on.
         TypeOrmModule.forFeature([Video]),
         VideosModule,
       ],
       providers: [
         MetadataExtractor,
         ThumbnailGenerator,
-        VideoProcessingProcessor,
+        // Only the test-decorated subclass — providing the production-decorated parent
+        // would host a second consumer on the production queue inside this suite.
+        SuiteVideoProcessingProcessor,
       ],
     }).compile();
 
     // The BullMQ workers a `@Processor` declares are created on application
     // bootstrap, so the context has to be initialized (not merely compiled) for the
-    // real consumer to attach to the queue.
+    // suite's real consumer to attach to the test queue.
     app = module.createNestApplication();
     await app.init();
 
@@ -166,28 +189,14 @@ describe('VideoProcessingProcessor (integration)', () => {
     repository = module.get(getRepositoryToken(Video));
     storage = module.get(StorageService);
     config = module.get<ConfigType<typeof videosConfig>>(videosConfig.KEY);
-    storageConfiguration = module.get<ConfigType<typeof storageConfig>>(
-      storageConfig.KEY,
-    );
 
-    cleanupClient = new S3Client({
-      endpoint: storageConfiguration.endpoint,
-      region: storageConfiguration.region,
-      credentials: {
-        accessKeyId: storageConfiguration.accessKey,
-        secretAccessKey: storageConfiguration.secretKey,
-      },
-      forcePathStyle: storageConfiguration.forcePathStyle,
-      requestChecksumCalculation: 'WHEN_REQUIRED',
-      responseChecksumValidation: 'WHEN_REQUIRED',
-    });
-
-    queue = new Queue(VIDEO_QUEUE_NAME, { connection: redisConnection() });
-    events = new QueueEvents(VIDEO_QUEUE_NAME, {
-      connection: redisConnection(),
+    queue = testQueue.queue;
+    events = new QueueEvents(VIDEO_TEST_QUEUE_NAME, {
+      connection: testQueueConnection(),
     });
     await events.waitUntilReady();
-    await queue.obliterate({ force: true });
+    // Start from an empty test queue so a leftover job cannot leak in.
+    await testQueue.obliterateTestQueue();
 
     channelId = await seedChannel();
 
@@ -218,40 +227,21 @@ describe('VideoProcessingProcessor (integration)', () => {
   }, 60000);
 
   afterAll(async () => {
-    await queue.drain(true).catch(() => undefined);
-    await queue.obliterate({ force: true }).catch(() => undefined);
+    // No leftover production job is left failing on the live worker.
+    await drainProductionQueue().catch(() => undefined);
 
-    if (cleanupClient) {
-      const listed = await cleanupClient
-        .send(
-          new ListObjectsV2Command({
-            Bucket: storageConfiguration.bucket,
-            Prefix: suiteStoragePrefix(SUITE),
-          }),
-        )
-        .catch(() => ({ Contents: [] as { Key?: string }[] }));
-
-      for (const object of listed.Contents ?? []) {
-        if (object.Key) {
-          await cleanupClient
-            .send(
-              new DeleteObjectCommand({
-                Bucket: storageConfiguration.bucket,
-                Key: object.Key,
-              }),
-            )
-            .catch(() => undefined);
-        }
-      }
-    }
+    // Delete only the suite's own fixtures (its `videos/test-vproc-` prefix); a real
+    // video's objects are out of reach.
+    await cleanupSuiteObjects(suitePrefix(SUITE));
 
     if (dataSource?.isInitialized) {
       await cleanAllTables(dataSource);
     }
 
+    await testQueue?.obliterateTestQueue().catch(() => undefined);
     await events?.close();
-    await queue?.close();
-    cleanupClient?.destroy();
+    await testQueue?.close();
+    closeStorageIsolation();
     await rm(workDir, { recursive: true, force: true });
     await app?.close();
   }, 30000);
@@ -318,9 +308,9 @@ describe('VideoProcessingProcessor (integration)', () => {
       });
 
     readyPayload = payloadFor(video.id, publicId, videoFixture.length);
-    const job = await queue.add(
-      PROCESS_VIDEO_JOB_NAME,
+    const job = await testQueue.enqueueTestJob(
       readyPayload,
+      'success',
       jobOptions(),
     );
 
@@ -379,9 +369,9 @@ describe('VideoProcessingProcessor (integration)', () => {
     const putSpy = jest.spyOn(storage, 'putObject');
     const row = await repository.findOneBy({ id: readyVideoId });
 
-    const job = await queue.add(
-      PROCESS_VIDEO_JOB_NAME,
+    const job = await testQueue.enqueueTestJob(
       readyPayload,
+      'redelivery',
       jobOptions(),
     );
     await job.waitUntilFinished(events, 30000);
@@ -416,7 +406,7 @@ describe('VideoProcessingProcessor (integration)', () => {
     );
 
     const payload = payloadFor(video.id, publicId, nonVideoFixture.length);
-    const job = await queue.add(PROCESS_VIDEO_JOB_NAME, payload, jobOptions());
+    const job = await testQueue.enqueueTestJob(payload, 'broken', jobOptions());
 
     // The attempt budget is exhausted only after the backoff between attempts, so
     // the row is `error` a few seconds in.

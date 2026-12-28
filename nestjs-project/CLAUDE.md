@@ -115,6 +115,82 @@ A test that constructs a `TypeOrmModule.forRoot`, opens a connection, or hits th
 
 Conventions for **how to write** each kind of test (mocking patterns, AAA structure, override strategies for global guards, etc.) live in `.claude/rules/nestjs-testing.md` and load when you edit a test file.
 
+## Suite Isolation for Shared Queue and Storage State (DG-3)
+
+Integration and e2e suites share more than the database: they share the Redis queue and the
+object bucket, and **both have a live consumer/producer in the evaluator's flow** — the
+`video-worker` container started by `docker compose up -d` consumes the production queue, and
+the application writes real objects to the shared bucket. A test that depends on a job
+remaining in the queue, or that wipes storage broadly, is therefore racing the live stack.
+The Definition of Done has to hold with the whole stack up, so isolation is deterministic, not
+ordering luck.
+
+Two helpers own the only sanctioned mechanism; a suite must not invent its own drain or
+cleanup:
+
+- **`src/test/queue-isolation.ts` — the queue.** It defines a **test queue**,
+  `<VIDEO_QUEUE_NAME>-spec` (`VIDEO_TEST_QUEUE_NAME`), that **the container never consumes**;
+  only a suite attaches a consumer to it, deliberately. Never assert on the production queue —
+  a live consumer drains it, so the result is a race. `createTestQueue(suite)` returns a
+  suite-scoped handle: `enqueueTestJob(payload, jobId?, options?)`, `drainTestQueue`,
+  `obliterateTestQueue`, `close`, plus `jobId()` which stamps a suite-namespaced job id so a
+  suite addresses exactly its own job (the id is not overridable by `options`). There are two
+  shapes, by what the suite needs:
+
+  **No consumer — queue assertions.** A suite that asserts "one job is waiting, with these
+  data and options" puts the job on the test queue and reads it back there. A suite that
+  exercises the **service** (which injects the queue by token) keeps production behaviour by
+  binding the production token to a raw `Queue` on the test queue:
+
+  ```ts
+  const testQueue = createTestQueue('some-suite');
+  module = await Test.createTestingModule({ /* ... */ })
+    .overrideProvider(getQueueToken(VIDEO_QUEUE_NAME)).useValue(testQueue.queue)
+    .compile();
+  ```
+
+  `BullModule.registerQueue` must still be in `imports` so the token exists, and the raw
+  `Queue` is the suite's own object — Nest does not close it, so the suite calls
+  `testQueue.close()` in `afterAll`.
+
+  **The suite's own worker, and only that one — processing tests.** A suite exercising the
+  **processing pipeline** needs a real consumer, but it must be its own, or the container's
+  worker can take the job and the suite stops being deterministic (this is what made the
+  intermediate `processing` state a race). `@Processor` bakes the queue name at
+  class-definition time, so declare a subclass decorated with the test queue and provide
+  **only** the subclass — never the production-decorated parent, which would host a production
+  worker inside the suite:
+
+  ```ts
+  @Processor(VIDEO_TEST_QUEUE_NAME)
+  class SuiteVideoProcessingProcessor extends VideoProcessingProcessor {}
+  // imports:   BullModule.registerQueue({ name: VIDEO_TEST_QUEUE_NAME })
+  // providers: [SuiteVideoProcessingProcessor]      // NOT VideoProcessingProcessor
+  ```
+
+  `BullExplorer` scans the app's providers and builds one `Worker` per `@Processor` metadata,
+  so the provided processor classes are exactly the workers the suite hosts. Verified: with
+  the container up, a job on the test queue stays `waiting` indefinitely.
+
+  `drainProductionQueue()` drains the **production** queue in `afterAll`, so a leftover job
+  does not sit there failing on the live worker. There is **no official BullMQ test helper**
+  (verified 2026-12-28): raw `Queue`/`QueueEvents` are the only tool, and every one of them
+  must be closed or Jest never terminates.
+
+- **`src/test/storage-isolation.ts` — the bucket.** `suitePrefix(suite)` builds the suite's own
+  key prefix (`videos/test-<suite>-`, reusing `storage.keys.ts`) and
+  `cleanupSuiteObjects(prefix)` deletes **only** under it — a real video's objects are out of
+  reach by construction. `cleanupObjects(keys)` is the escape hatch for a suite whose fixtures
+  do not share a prefix (e.g. the videos-service suite, where the service generates the
+  `public_id`), and `ensureBucket()` is the idempotent bootstrap. It owns the one raw S3 client
+  (`storageIsolationClient()`) every storage suite uses; the `StorageService` deliberately
+  exposes no delete, so cleanup lives here and not in the adapter. Call
+  `closeStorageIsolation()` in `afterAll`.
+
+Both helpers are adopted in the suites that touch the queue or storage; clean up in
+`beforeEach` / `afterAll` alongside the existing database cleanup (`cleanAllTables`). Later
+phases extend **these** helpers rather than adding a parallel mechanism.
+
 ## Jest Configuration
 
 These settings are required in `package.json` (jest config) and `test/jest-e2e.json` for the project's tests to work correctly:

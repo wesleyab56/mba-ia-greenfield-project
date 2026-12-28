@@ -2,8 +2,7 @@ import { ConfigModule } from '@nestjs/config';
 import type { ConfigType } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import type { TestingModule } from '@nestjs/testing';
-import { BullModule } from '@nestjs/bullmq';
-import { DeleteObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { BullModule, getQueueToken } from '@nestjs/bullmq';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { Channel } from '../channels/entities/channel.entity';
@@ -17,16 +16,29 @@ import {
   cleanAllTables,
   createTestDataSource,
 } from '../test/create-test-data-source';
+import {
+  createTestQueue,
+  drainProductionQueue,
+  type SuiteTestQueue,
+} from '../test/queue-isolation';
+import {
+  cleanupObjects,
+  cleanupSuiteObjects,
+  closeStorageIsolation,
+  suitePrefix,
+} from '../test/storage-isolation';
 import { User } from '../users/entities/user.entity';
 import { Video, VideoStatus } from './entities/video.entity';
 import { originalStorageKey } from './storage/storage.keys';
 import { StorageService } from './storage/storage.service';
+import { VIDEO_QUEUE_NAME } from './videos.constants';
 import { VideosModule } from './videos.module';
 import { VideosService } from './videos.service';
 
 // Exercises the real database and the real object storage brought up by Compose.
 // Fixtures live under the auto-generated per-video keys the service creates; the
-// suite tracks every key it touches and deletes exactly those in `afterAll`.
+// suite tracks every key it touches and deletes exactly those through the shared
+// storage-isolation helper in `afterAll`.
 const SUITE = 'videos-service';
 
 // S3's minimum for a non-final part is 5 MiB; a single (final) part of that size
@@ -50,10 +62,11 @@ describe('VideosService (integration)', () => {
   let service: VideosService;
   let storage: StorageService;
   let dataSource: DataSource;
-  let config: ConfigType<typeof storageConfig>;
-  // A plain client, built from the same config, used only to clean up the suite's
-  // fixtures by the keys it recorded.
-  let cleanupClient: S3Client;
+  // The suite binds VideosModule's production queue token to this handle's raw Queue,
+  // so a completion the service enqueues lands on the un-consumed test queue and the
+  // live `video-worker` never processes it — the draft row therefore cannot be mutated
+  // by the worker in the middle of the suite's assertions.
+  let testQueue: SuiteTestQueue;
 
   let channelId: string;
   const createdKeys: string[] = [];
@@ -63,6 +76,8 @@ describe('VideosService (integration)', () => {
   const body = makeBody(PART_SIZE);
 
   beforeAll(async () => {
+    testQueue = createTestQueue(SUITE);
+
     module = await Test.createTestingModule({
       imports: [
         ConfigModule.forRoot({
@@ -71,7 +86,7 @@ describe('VideosService (integration)', () => {
         }),
         TypeOrmModule.forRoot(createTestDataSource(ALL_ENTITIES).options),
         // VideosModule registers the processing queue (SI-03.7) and the completion path
-        // now enqueues a real job, so the suite needs the Bull root AppModule provides.
+        // enqueues a real job, so the suite needs the Bull root AppModule provides.
         BullModule.forRoot({
           connection: {
             host: process.env.REDIS_HOST ?? 'redis',
@@ -80,27 +95,24 @@ describe('VideosService (integration)', () => {
         }),
         VideosModule,
       ],
-    }).compile();
+    })
+      // The production queue token points at the test queue: the service still runs its
+      // real enqueue path, but nothing it publishes is consumed by a live worker.
+      .overrideProvider(getQueueToken(VIDEO_QUEUE_NAME))
+      .useValue(testQueue.queue)
+      .compile();
 
     service = module.get(VideosService);
     storage = module.get(StorageService);
     dataSource = module.get(DataSource);
-    config = module.get<ConfigType<typeof storageConfig>>(storageConfig.KEY);
-
-    cleanupClient = new S3Client({
-      endpoint: config.endpoint,
-      region: config.region,
-      credentials: {
-        accessKeyId: config.accessKey,
-        secretAccessKey: config.secretKey,
-      },
-      forcePathStyle: config.forcePathStyle,
-      requestChecksumCalculation: 'WHEN_REQUIRED',
-      responseChecksumValidation: 'WHEN_REQUIRED',
-    });
 
     channelId = await seedChannel();
   }, 30000);
+
+  beforeEach(async () => {
+    // Start every test from an empty test queue so a leftover job cannot leak in.
+    await testQueue.obliterateTestQueue();
+  });
 
   afterAll(async () => {
     // Release any upload the suite started but never completed or aborted (e.g. the
@@ -113,19 +125,22 @@ describe('VideosService (integration)', () => {
       }
     }
 
-    if (cleanupClient) {
-      for (const key of createdKeys) {
-        await cleanupClient
-          .send(new DeleteObjectCommand({ Bucket: config.bucket, Key: key }))
-          .catch(() => undefined);
-      }
-    }
+    // The service generates the `public_id` itself (cuid2), so this suite's objects do
+    // not share a suite prefix and are tracked by key. Both entry points of the shared
+    // storage helper are used: `cleanupObjects` for the tracked keys, and
+    // `cleanupSuiteObjects` to sweep anything that did land under the suite prefix.
+    await cleanupObjects(createdKeys);
+    await cleanupSuiteObjects(suitePrefix(SUITE));
 
     if (dataSource?.isInitialized) {
       await cleanAllTables(dataSource);
     }
 
-    cleanupClient?.destroy();
+    await testQueue.close();
+    // If anything from this suite reached the production queue, do not leave it failing
+    // on the live worker.
+    await drainProductionQueue();
+    closeStorageIsolation();
     await module?.close();
   });
 

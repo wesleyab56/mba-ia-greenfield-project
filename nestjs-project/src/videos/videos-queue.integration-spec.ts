@@ -1,11 +1,16 @@
-import { BullModule } from '@nestjs/bullmq';
+import { BullModule, getQueueToken } from '@nestjs/bullmq';
 import { ConfigModule } from '@nestjs/config';
 import type { ConfigType } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import type { TestingModule } from '@nestjs/testing';
-import { Queue, QueueEvents } from 'bullmq';
 import queueConfig from '../config/queue.config';
 import videosConfig from '../config/videos.config';
+import {
+  createTestQueue,
+  drainProductionQueue,
+  testQueueConnection,
+  type SuiteTestQueue,
+} from '../test/queue-isolation';
 import { Video, VideoStatus } from './entities/video.entity';
 import { originalStorageKey } from './storage/storage.keys';
 import {
@@ -17,17 +22,7 @@ import {
 } from './videos.constants';
 import { VideosQueueService } from './videos-queue.service';
 
-// The raw BullMQ connection, read from the environment the same way the app's queue
-// config does (there is no official test helper for BullMQ — library-refs).
-function redisConnection() {
-  return {
-    host: process.env.REDIS_HOST ?? 'redis',
-    port: Number(process.env.REDIS_PORT ?? 6379),
-    ...(process.env.REDIS_PASSWORD
-      ? { password: process.env.REDIS_PASSWORD }
-      : {}),
-  };
-}
+const SUITE = 'videos-queue';
 
 function makeVideo(overrides: Partial<Video> = {}): Video {
   return {
@@ -53,60 +48,64 @@ function makeVideo(overrides: Partial<Video> = {}): Video {
   };
 }
 
-// Exercises the real Redis brought up by Compose: the producer puts a job on the same
-// queue the worker consumes from, and the suite drains and obliterates it so repeated
-// runs start clean (the shared isolation helper lands in SI-03.10).
+// Exercises the real Redis brought up by Compose, but through the **test queue** and
+// not the production one. The suite asserts a job is still `waiting`, and a live
+// `video-worker` container consumes the production queue — asserting there would be
+// a race the worker usually wins. So the service's production token is overridden to
+// a raw `Queue` on the un-consumed test queue: the service still runs exactly as in
+// production (same job name, payload and options), but nothing it enqueues is drained
+// by a live consumer, and the assertion is deterministic. The recipe lives in
+// `src/test/queue-isolation.ts`; production leftovers are drained in `afterAll`.
 describe('VideosQueueService (integration)', () => {
   let module: TestingModule;
   let service: VideosQueueService;
   let config: ConfigType<typeof videosConfig>;
-  // Raw handles over the real queue, used only to inspect and clean it up.
-  let queue: Queue;
-  let events: QueueEvents;
+  let testQueue: SuiteTestQueue;
 
   beforeAll(async () => {
+    testQueue = createTestQueue(SUITE);
+
     module = await Test.createTestingModule({
       imports: [
         ConfigModule.forRoot({
           isGlobal: true,
           load: [queueConfig, videosConfig],
         }),
-        BullModule.forRoot({ connection: redisConnection() }),
+        BullModule.forRoot({ connection: testQueueConnection() }),
         BullModule.registerQueue({ name: VIDEO_QUEUE_NAME }),
       ],
       providers: [VideosQueueService],
-    }).compile();
+    })
+      // Bind the production queue token to a Queue on the test queue. The token has
+      // to exist (hence `registerQueue` above), and the raw `Queue` is ours, so this
+      // suite closes it (Nest will not).
+      .overrideProvider(getQueueToken(VIDEO_QUEUE_NAME))
+      .useValue(testQueue.queue)
+      .compile();
 
     service = module.get(VideosQueueService);
     config = module.get<ConfigType<typeof videosConfig>>(videosConfig.KEY);
-
-    queue = new Queue(VIDEO_QUEUE_NAME, { connection: redisConnection() });
-    events = new QueueEvents(VIDEO_QUEUE_NAME, {
-      connection: redisConnection(),
-    });
-    await events.waitUntilReady();
   }, 30000);
 
   beforeEach(async () => {
-    // Start every test from an empty queue so a leftover job cannot leak in.
-    await queue.obliterate({ force: true });
+    // Start every test from an empty test queue so a leftover job cannot leak in.
+    await testQueue.obliterateTestQueue();
   });
 
   afterAll(async () => {
-    // Leave the real queue empty so a rerun (or a neighbouring suite) starts clean.
-    await queue.drain(true);
-    await queue.obliterate({ force: true });
-    await events.close();
-    await queue.close();
+    await testQueue.close();
+    // If a job from this suite reached the production queue, do not leave it failing
+    // on the live worker.
+    await drainProductionQueue();
     await module.close();
   });
 
-  it('puts one process-video job on the real queue with the contract data and options', async () => {
+  it('puts one process-video job on the queue with the contract data and options', async () => {
     const video = makeVideo();
 
     await service.enqueueProcessing(video);
 
-    const jobs = await queue.getJobs(['waiting']);
+    const jobs = await testQueue.queue.getJobs(['waiting']);
     expect(jobs).toHaveLength(1);
     const [job] = jobs;
 
@@ -127,13 +126,13 @@ describe('VideosQueueService (integration)', () => {
     expect(job.opts.removeOnFail).toBe(PROCESSING_JOBS_KEPT_ON_FAIL);
   });
 
-  it('leaves the queue empty after drain and obliterate, so the suite can rerun', async () => {
+  it('leaves the test queue empty after drain and obliterate, so the suite can rerun', async () => {
     await service.enqueueProcessing(makeVideo());
-    expect(await queue.getJobs(['waiting'])).toHaveLength(1);
+    expect(await testQueue.queue.getJobs(['waiting'])).toHaveLength(1);
 
-    await queue.drain(true);
-    await queue.obliterate({ force: true });
+    await testQueue.drainTestQueue();
+    await testQueue.obliterateTestQueue();
 
-    expect(await queue.getJobs(['waiting'])).toHaveLength(0);
+    expect(await testQueue.queue.getJobs(['waiting'])).toHaveLength(0);
   });
 });

@@ -382,6 +382,35 @@ _(empty — documentation only; the acceptance criteria are coherence with the c
 
 ---
 
+### SI-03.13 — Throttling Policy for the Media Delivery Routes
+
+**Description:** Identified during implementation, not planned. `ThrottlerGuard` is registered as a global `APP_GUARD` from `AuthModule` with a ten-requests-per-sixty-seconds default, and the only exemption in the codebase is `@SkipThrottle()` on `AppController` — the root route. That policy was written for auth endpoints, but as a global guard it applies to every route, and this phase adds media-delivery routes where a video player (and a list of thumbnails, which Fase 04 will render) legitimately issues far more than ten requests per minute. Left as-is, playback and thumbnail grids get throttled in production. The e2e suites pass only because they clear the throttler storage between tests, so a green suite does **not** prove the policy is right — that is exactly why this needs its own step and its own proof.
+
+**Technical actions:**
+
+- Exempt the media delivery routes (`GET /videos/:id/stream`, `GET /videos/:id/download`, `GET /videos/:id/thumbnail`) from the global throttle, with a comment recording why: high-volume, repeatable, read-only delivery against an auth-oriented limit
+- Leave every other route under the global default — including the upload handshake and the auth endpoints — so the change is deliberately narrow rather than a global disable
+- Extend `test/video-streaming.e2e-spec.ts` with a case that issues more than the default limit of range requests to the stream route **without clearing the throttler storage**, asserting none is answered 429, and a companion assertion that an auth endpoint under the same storage still throttles
+
+**Tests:**
+
+| File | Layer | Verifies |
+|------|-------|----------|
+| `test/video-streaming.e2e-spec.ts` | E2E | more than ten rapid range requests to the stream route all succeed with the throttler storage intentionally untouched, while an auth endpoint still returns 429 under the same conditions |
+
+**Dependencies:** SI-03.9
+
+**Acceptance criteria:**
+
+- More than the default limit (ten) of range requests to `GET /videos/:id/stream` within one minute, with the throttler storage deliberately not cleared, are all answered 200/206 — no 429
+- The thumbnail route behaves the same way under the same conditions
+- An auth endpoint still returns 429 after its limit with the same storage state, proving the exemption is scoped and not a global disable
+- No other route's behaviour changes: the upload handshake keeps the global default
+- The reason for the exemption is recorded in the artifacts, so a later reader does not read it as an accidental policy hole
+
+---
+
+
 ## Technical Specifications
 
 ### Data Model
@@ -660,9 +689,12 @@ SI-03.7 + SI-03.5
 SI-03.6 + SI-03.9
 └── SI-03.11
     └── SI-03.12
+
+SI-03.9 (correction, discovered during implementation)
+└── SI-03.13
 ```
 
-Linearized implementation order: SI-03.1 → SI-03.2, SI-03.3 (parallel) → SI-03.4 → SI-03.5 → SI-03.6 → SI-03.7 → SI-03.8 → SI-03.9 → SI-03.10 → SI-03.11 → SI-03.12
+Linearized implementation order: SI-03.1 → SI-03.2, SI-03.3 (parallel) → SI-03.4 → SI-03.5 → SI-03.6 → SI-03.7 → SI-03.8 → SI-03.9 → SI-03.10 → SI-03.11 → SI-03.12 → SI-03.13 (correction, independent of the doc step)
 
 SI-03.1 is independent of the chain: it fixes the inherited suite before any new code lands, so every later SI runs against a harness that actually terminates. SI-03.12 is last because it documents the state the other SIs produced.
 
