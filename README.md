@@ -18,7 +18,7 @@ Este é um projeto greenfield desenvolvido para demonstrar como construir uma ap
 
 ## Quadro Branco
 
-- [Quadro Branco](./whiteboard.png)
+- [Quadro Branco](./whiteboard.svg)
 
 ---
 
@@ -126,7 +126,7 @@ Sufixos: `*.test.ts(x)` (unitário), `*.integration.test.ts(x)` (Route Handlers 
 
 ## ✅ Funcionalidades implementadas
 
-**Fase 01 — Configuração base** e **Fase 02 — Autenticação** estão concluídas (backend + frontend).
+**Fase 01 — Configuração base**, **Fase 02 — Autenticação** e **Fase 03 — Upload e Processamento de Vídeos** estão concluídas. A Fase 03 é de **backend**: a interface de vídeo (player e gerenciamento do canal) é das Fases 04 e 05.
 
 ### Autenticação (Fase 02)
 
@@ -151,18 +151,41 @@ Telas e Route Handlers BFF (`next-frontend`):
 - `/(auth)/signup`, `/(auth)/login`, `/(auth)/forgot-password` — formulários com React Hook Form + Zod e validação inline.
 - `app/api/auth/{signup,login,logout,forgot-password}` — proxy same-origin para a API.
 
-Segurança: senhas com **Argon2**, **JWT** com `JwtAuthGuard` global (opt-out via `@Public()`), **rotação de refresh token** com detecção de reuso, **rate limiting** (`ThrottlerGuard`) nos endpoints de auth, e sessão no navegador via **iron-session** (cookies HTTP-only).
+Segurança: senhas com **Argon2**, **JWT** com `JwtAuthGuard` global (protegido por padrão, opt-out via `@Public()` e `@OptionalAuth()` nas rotas de mídia da Fase 03), **rotação de refresh token** com detecção de reuso, **rate limiting** (`ThrottlerGuard`) nos endpoints de auth, e sessão no navegador via **iron-session** (cookies HTTP-only).
+
+### Upload e Processamento de Vídeos (Fase 03)
+
+Upload de até **10GB** sem passar o arquivo pela API: o backend pré-cadastra o vídeo como rascunho, devolve URLs pré-assinadas por parte e o cliente envia os pedaços direto ao object storage. Depois do upload, um **worker** em container separado extrai duração e metadados (ffprobe) e gera a thumbnail (ffmpeg) de forma assíncrona, por uma fila.
+
+Endpoints da API (`nestjs-project`):
+
+| Método & Rota | Descrição |
+|---------------|-----------|
+| `POST /videos` | Pré-cadastra o vídeo como rascunho e inicia o multipart upload (título, filename, content_type, size_bytes) |
+| `POST /videos/:id/upload/parts` | Devolve as URLs pré-assinadas das partes pedidas |
+| `POST /videos/:id/upload/complete` | Conclui o upload conferindo as partes contra o storage e enfileira o processamento |
+| `DELETE /videos/:id/upload` | Aborta o upload e libera as partes |
+| `GET /videos/:id` | Detalhe do vídeo (status, metadados e thumbnail) |
+| `GET /videos/:id/stream` | Streaming com `Range` (`206 Partial Content`) — anônimo quando o vídeo está `ready` |
+| `GET /videos/:id/download` | Download do arquivo (302 para URL pré-assinada com `Content-Disposition`) — só o dono |
+| `GET /videos/:id/thumbnail` | Thumbnail gerada automaticamente a partir de um frame |
+
+Ciclo de status: `draft → processing → ready | error`, com retentativas limitadas no processamento e o motivo da falha gravado (redatado) na própria linha.
+
+Infraestrutura: além do `db` e do `mailpit` das fases anteriores, o `docker compose` sobe o **object storage** S3-compatível (`storage`, com o bucket criado no boot), o **Redis** (`redis`, fila) e o **worker de vídeo** (`video-worker`), que consome a fila.
 
 ## 🛠️ Estrutura do Projeto
 
 ```
 green-field-ia-project/
 ├── docs/
+│   ├── decisions/                       # Documentos de decisão técnica por fase
 │   ├── project-plan.md                  # Planejamento geral do projeto
 │   ├── phases/                          # Planos e implementação por fase
 │   │   ├── phase-01-configuracao-base/
 │   │   ├── phase-02-auth/               # Auth (backend)
-│   │   └── phase-02-auth-frontend/      # Auth (frontend)
+│   │   ├── phase-02-auth-frontend/      # Auth (frontend)
+│   │   └── phase-03-videos/             # Upload e processamento de vídeos (backend)
 │   └── diagrams/
 │       └── software-arch.mermaid        # Diagrama de arquitetura (C4)
 ├── nestjs-project/                      # Backend API (NestJS 11)
@@ -170,13 +193,16 @@ green-field-ia-project/
 │   │   ├── auth/                        # Cadastro, login, JWT, refresh, reset de senha
 │   │   ├── users/                       # Entidade e serviço de usuários
 │   │   ├── channels/                    # Canal 1:1 por usuário (nickname do e-mail)
+│   │   ├── videos/                      # Vídeos: upload multipart, storage S3, fila e processamento
+│   │   ├── worker/                      # Raiz da aplicação do worker (consome a fila)
 │   │   ├── mail/                        # Envio de e-mails (templates Handlebars)
 │   │   ├── common/                      # Filtros, pipes e exceptions de domínio
 │   │   ├── config/                      # Configs namespaced (Joi)
 │   │   └── database/                    # data-source, migrations e seeds
 │   ├── test/                            # Testes e2e
-│   ├── compose.yaml                     # Docker Compose (API + PostgreSQL + Mailpit)
-│   └── Dockerfile.dev
+│   ├── compose.yaml                     # Compose (API, worker, PostgreSQL, Redis, storage S3, Mailpit)
+│   ├── Dockerfile.dev
+│   └── Dockerfile.worker
 ├── next-frontend/                       # Frontend (Next.js 16, App Router)
 │   ├── app/                             # Rotas, layouts, páginas e Route Handlers BFF
 │   ├── components/                      # Componentes de auth, UI (shadcn) e ícones
@@ -187,7 +213,7 @@ green-field-ia-project/
 │   └── Dockerfile.dev
 ├── CLAUDE.md                            # Instruções para IA
 ├── FC Tube.fig                          # Design system do projeto (Figma)
-├── whiteboard.png                       # Quadro branco do projeto
+├── whiteboard.svg                       # Quadro branco do projeto
 └── README.md
 ```
 
@@ -197,7 +223,7 @@ green-field-ia-project/
 |------|-----------|--------|
 | **01** | Configuração Base do Projeto | ✅ Concluída |
 | **02** | Cadastro, Login e Gerenciamento de Conta | ✅ Concluída |
-| **03** | Upload e Processamento de Vídeos | ⏳ Planejada |
+| **03** | Upload e Processamento de Vídeos | ✅ Concluída |
 | **04** | Gerenciamento de Vídeos e Canal | ⏳ Planejada |
 | **05** | Página de Visualização do Vídeo | ⏳ Planejada |
 | **06** | Interações Sociais (Likes, Comentários, Inscrições) | ⏳ Planejada |
